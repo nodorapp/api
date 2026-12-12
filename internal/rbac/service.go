@@ -42,6 +42,14 @@ func (s *Service) CheckProjectPermission(ctx context.Context, userID, projectID,
 	return s.repo.UserHasProjectPermission(ctx, userID, projectID, permissionKey)
 }
 
+// IsPlatformAdmin reports platform-admin status on its own, for actions
+// with no organization or project to check a permission against — e.g.
+// managing master checklist templates (checklist_templates.organization_id
+// IS NULL), which belong to the platform, not any one organization.
+func (s *Service) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
+	return s.repo.IsPlatformAdmin(ctx, userID)
+}
+
 // ListPermissions returns the full catalog, so a client can present the
 // available permissions when building a custom role.
 func (s *Service) ListPermissions(ctx context.Context) ([]Permission, error) {

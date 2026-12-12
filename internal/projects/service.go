@@ -221,6 +221,19 @@ func (s *Service) requireOrgPermission(ctx context.Context, userID, organization
 	return nil
 }
 
+// FindProjectOrganizationID returns a project's owning organization,
+// with no membership check of its own — callers that need this (e.g.
+// checklists.Service, to decide whether a template is visible to a
+// project) have already authorized the caller for a project-scoped
+// action through some other, more specific check.
+func (s *Service) FindProjectOrganizationID(ctx context.Context, projectID string) (string, error) {
+	p, err := s.repo.FindProjectByID(ctx, projectID)
+	if err != nil {
+		return "", err
+	}
+	return p.OrganizationID, nil
+}
+
 func (s *Service) requireProjectPermission(ctx context.Context, userID, projectID, permissionKey string) error {
 	allowed, err := s.projectPerms.CheckProjectPermission(ctx, userID, projectID, permissionKey)
 	if err != nil {

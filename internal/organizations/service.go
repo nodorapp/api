@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +44,21 @@ func (s *Service) GetOrganization(ctx context.Context, userID, organizationID st
 
 func (s *Service) ListMyOrganizations(ctx context.Context, userID string) ([]Organization, error) {
 	return s.repo.ListOrganizationsByUser(ctx, userID)
+}
+
+// IsOrgMember reports whether userID has a membership row for
+// organizationID, mirroring projects.Service.IsProjectMember: a
+// membership-only read gate other modules (checklists) need, distinct
+// from CheckOrgPermission's specific permission check.
+func (s *Service) IsOrgMember(ctx context.Context, userID, organizationID string) (bool, error) {
+	_, err := s.repo.FindMembership(ctx, organizationID, userID)
+	if err != nil {
+		if errors.Is(err, ErrNotAMember) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Service) UpdateOrganization(ctx context.Context, userID, organizationID, name, taxID string) (Organization, error) {

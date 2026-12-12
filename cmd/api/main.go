@@ -17,6 +17,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/nodorapp/api/internal/checklists"
+	checklistshttp "github.com/nodorapp/api/internal/checklists/http"
+	checklistspg "github.com/nodorapp/api/internal/checklists/postgres"
+	"github.com/nodorapp/api/internal/minutes"
+	minuteshttp "github.com/nodorapp/api/internal/minutes/http"
+	minutespg "github.com/nodorapp/api/internal/minutes/postgres"
 	"github.com/nodorapp/api/internal/observations"
 	observationshttp "github.com/nodorapp/api/internal/observations/http"
 	observationspg "github.com/nodorapp/api/internal/observations/postgres"
@@ -82,6 +88,9 @@ func main() {
 	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
 	observationsService := observations.NewService(observationspg.NewRepository(pool), projectsService, rbacService, spacesClient)
 
+	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService)
+	minutesService := minutes.NewService(minutespg.NewRepository(pool), rbacService, projectsService)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(pool, redisClient))
 	sessionshttp.NewHandlers(sessionsService).Register(mux, auth.RequireAuth(accessTokens))
@@ -89,6 +98,8 @@ func main() {
 	orgshttp.NewHandlers(orgsService).Register(mux, auth.RequireAuth(accessTokens))
 	projectshttp.NewHandlers(projectsService).Register(mux, auth.RequireAuth(accessTokens))
 	observationshttp.NewHandlers(observationsService).Register(mux, auth.RequireAuth(accessTokens))
+	checklistshttp.NewHandlers(checklistsService).Register(mux, auth.RequireAuth(accessTokens))
+	minuteshttp.NewHandlers(minutesService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 

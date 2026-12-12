@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+
+	"github.com/nodorapp/api/internal/platform/idgen"
 )
 
 // Service is the observations module's domain core (ADR-0016):
@@ -179,7 +181,7 @@ func (s *Service) CreateDocument(ctx context.Context, userID, projectID, title, 
 		return Document{}, "", err
 	}
 
-	documentID, err := newUUIDv4()
+	documentID, err := idgen.NewV4()
 	if err != nil {
 		return Document{}, "", fmt.Errorf("generating document id: %w", err)
 	}
@@ -287,20 +289,4 @@ func storageKey(segments ...string) (string, error) {
 		key += s + "/"
 	}
 	return key + hex.EncodeToString(b), nil
-}
-
-// newUUIDv4 generates an RFC 4122 version-4 UUID. Used only to pre-assign
-// a document's id before its first row is written, so its media asset's
-// owner_id can name it (see CreateDocument). Hand-rolled with crypto/rand
-// rather than adding a UUID dependency for this one case — the project
-// otherwise relies on Postgres's gen_random_uuid() default for every
-// other table's primary key.
-func newUUIDv4() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
