@@ -60,8 +60,20 @@ Verified two ways: (1) `projects/service_test.go` against in-memory fakes, plus 
 
 ### Phase 5 — observations + media
 
-- [ ] DigitalOcean Spaces integration (presigned upload, confirm-after-upload → pending/available status)
-- [ ] observations module (field notes/photo reports) and documents (premium)
+- [x] DigitalOcean Spaces integration (presigned upload, confirm-after-upload → pending/available status)
+- [x] observations module (field notes/photo reports) and documents (premium)
+
+Added `internal/platform/storage`, a thin wrapper around `aws-sdk-go-v2/service/s3` (Spaces is S3-compatible, ADR-0008) that only presigns PUT/GET URLs — it never proxies file bytes itself, and presigning is a local signing operation, so it needs no network call and no real Spaces credentials to be exercised. Static access-key/secret credentials are passed in directly (`SPACES_KEY`/`SPACES_SECRET`, already in `.env.example` since Phase 0): Spaces has no IAM role or credential chain to discover them from.
+
+The permission catalog has exactly two observation permissions and one document permission, with no separate "update" for either — so every mutating action had to map onto an existing one, decided and documented in `observations/service.go`'s own package comment: `observation.create` gates creating an observation, editing it (comment/classification/location/status), and attaching or confirming its media; `observation.delete` gates hiding one (`is_hidden = true` — the table has no `deleted_at`, so "delete" means hide, not a row removal); `document.upload` gates the whole document lifecycle, create through confirm. There's no `document.delete`/`document.update` in the catalog, so this phase doesn't expose either — a real gap, left for whichever later phase needs them to fill in, the same way ADR-0025 expects the catalog to grow.
+
+Resolved a schema asymmetry before writing the upload flow: `documents.media_asset_id` is `NOT NULL`, so a document's backing media asset has to exist before the document row can — the reverse of `media_assets.owner_type = 'observation'`, where the observation already exists before any media attaches to it. `CreateDocument` pre-generates the document's UUID in Go (a small hand-rolled RFC 4122 v4 generator using `crypto/rand`, rather than adding a UUID dependency for this one case) so the media asset's `owner_id` can name the document that doesn't exist yet, then creates both rows in one transaction. The media asset still starts `pending`; a separate `POST /documents/{id}/confirm` flips it to `available`, exactly mirroring the two-phase upload/confirm flow for observation media, once the client has actually uploaded the bytes.
+
+`observations.sequence_number` has no DB default — the application assigns it — so `CreateObservation` computes `next = max(sequence_number) + 1` for the project inside the INSERT itself and retries on a `unique_violation` (bounded at 5 attempts) if two concurrent creators for the same project race to the same number; no dedicated per-project counter table exists in the schema to avoid this more directly.
+
+Added `projects.Service.IsProjectMember`, a thin membership-only read gate distinct from `CheckProjectPermission`: a project member with a permission-less role (e.g. system role "observer") is still a member and should be able to read observations/documents/media, which a permission check alone can't express.
+
+Verified two ways: (1) `observations/service_test.go` against in-memory fakes — permission gating for create/hide/document-upload, sequence-number assignment, membership-gated reads, the full observation-media request→confirm cycle (including rejecting a second confirm on an already-available asset), and the document create→confirm cycle; (2) a full manual HTTP smoke test of the running binary against real Postgres and Redis, with throwaway (non-functional) Spaces credentials — since presigning never contacts Spaces, the generated SigV4 URLs were inspected directly: observation creation and sequence numbering, requesting and confirming observation media (pending → available), fetching a download URL for the confirmed asset, the full document create → confirm → list cycle (confirming the media asset's `owner_id` correctly named the pre-generated document id), hiding an observation, and 403s for both a non-member requesting media and a non-member creating a document.
 
 ### Phase 6 — checklists + minutes
 

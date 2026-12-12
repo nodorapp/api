@@ -1,0 +1,342 @@
+package observations
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+)
+
+// fakeRepository is an in-memory Repository used to test Service's
+// orchestration logic without a real Postgres instance (ADR-0016).
+type fakeRepository struct {
+	observations map[string]Observation
+	mediaAssets  map[string]MediaAsset
+	documents    map[string]Document
+	nextSeq      int
+}
+
+func newFakeRepository() *fakeRepository {
+	return &fakeRepository{
+		observations: map[string]Observation{},
+		mediaAssets:  map[string]MediaAsset{},
+		documents:    map[string]Document{},
+	}
+}
+
+func (f *fakeRepository) nextID(prefix string) string {
+	f.nextSeq++
+	return fmt.Sprintf("%s-%d", prefix, f.nextSeq)
+}
+
+func (f *fakeRepository) CreateObservation(ctx context.Context, o Observation) (Observation, error) {
+	o.ID = f.nextID("obs")
+	count := 0
+	for _, existing := range f.observations {
+		if existing.ProjectID == o.ProjectID {
+			count++
+		}
+	}
+	o.SequenceNumber = count + 1
+	f.observations[o.ID] = o
+	return o, nil
+}
+
+func (f *fakeRepository) FindObservationByID(ctx context.Context, observationID string) (Observation, error) {
+	o, ok := f.observations[observationID]
+	if !ok {
+		return Observation{}, ErrObservationNotFound
+	}
+	return o, nil
+}
+
+func (f *fakeRepository) ListObservationsByProject(ctx context.Context, projectID string) ([]Observation, error) {
+	var out []Observation
+	for _, o := range f.observations {
+		if o.ProjectID == projectID {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) UpdateObservation(ctx context.Context, observationID string, o Observation) (Observation, error) {
+	if _, ok := f.observations[observationID]; !ok {
+		return Observation{}, ErrObservationNotFound
+	}
+	o.ID = observationID
+	f.observations[observationID] = o
+	return o, nil
+}
+
+func (f *fakeRepository) HideObservation(ctx context.Context, observationID string) error {
+	o, ok := f.observations[observationID]
+	if !ok {
+		return ErrObservationNotFound
+	}
+	o.IsHidden = true
+	f.observations[observationID] = o
+	return nil
+}
+
+func (f *fakeRepository) CreateMediaAsset(ctx context.Context, m MediaAsset) (MediaAsset, error) {
+	m.ID = f.nextID("media")
+	f.mediaAssets[m.ID] = m
+	return m, nil
+}
+
+func (f *fakeRepository) FindMediaAssetByID(ctx context.Context, mediaAssetID string) (MediaAsset, error) {
+	m, ok := f.mediaAssets[mediaAssetID]
+	if !ok {
+		return MediaAsset{}, ErrMediaAssetNotFound
+	}
+	return m, nil
+}
+
+func (f *fakeRepository) ListMediaAssetsByOwner(ctx context.Context, ownerType, ownerID string) ([]MediaAsset, error) {
+	var out []MediaAsset
+	for _, m := range f.mediaAssets {
+		if m.OwnerType == ownerType && m.OwnerID == ownerID {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) MarkMediaAssetAvailable(ctx context.Context, mediaAssetID string) error {
+	m, ok := f.mediaAssets[mediaAssetID]
+	if !ok {
+		return ErrMediaAssetNotFound
+	}
+	m.Status = MediaStatusAvailable
+	f.mediaAssets[mediaAssetID] = m
+	return nil
+}
+
+func (f *fakeRepository) CreateDocumentWithMedia(ctx context.Context, d Document, m MediaAsset) (Document, error) {
+	m.ID = f.nextID("media")
+	f.mediaAssets[m.ID] = m
+	d.MediaAssetID = m.ID
+	f.documents[d.ID] = d
+	return d, nil
+}
+
+func (f *fakeRepository) FindDocumentByID(ctx context.Context, documentID string) (Document, error) {
+	d, ok := f.documents[documentID]
+	if !ok {
+		return Document{}, ErrDocumentNotFound
+	}
+	return d, nil
+}
+
+func (f *fakeRepository) ListDocumentsByProject(ctx context.Context, projectID string) ([]Document, error) {
+	var out []Document
+	for _, d := range f.documents {
+		if d.ProjectID == projectID {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// fakeMembers and fakePerms let tests grant/deny membership and specific
+// permissions per (userID, projectID[, permissionKey]).
+type fakeMembers struct {
+	members map[string]bool // "userID|projectID"
+}
+
+func (f fakeMembers) IsProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
+	return f.members[userID+"|"+projectID], nil
+}
+
+type fakePerms struct {
+	granted map[string]bool // "userID|projectID|permissionKey"
+}
+
+func (f fakePerms) CheckProjectPermission(ctx context.Context, userID, projectID, permissionKey string) (bool, error) {
+	return f.granted[userID+"|"+projectID+"|"+permissionKey], nil
+}
+
+type fakeStorage struct{}
+
+func (fakeStorage) PresignUpload(ctx context.Context, key, contentType string) (string, error) {
+	return "https://spaces.example/" + key + "?upload", nil
+}
+
+func (fakeStorage) PresignDownload(ctx context.Context, key string) (string, error) {
+	return "https://spaces.example/" + key + "?download", nil
+}
+
+func newTestService(repo Repository, members map[string]bool, granted map[string]bool) *Service {
+	return NewService(repo, fakeMembers{members: members}, fakePerms{granted: granted}, fakeStorage{})
+}
+
+func TestService_CreateObservation_RequiresPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, nil, nil)
+
+	_, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "leak", nil, nil, nil)
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied, got %v", err)
+	}
+}
+
+func TestService_CreateObservation_AssignsSequenceNumbers(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|project-1|observation.create": true}
+	svc := newTestService(repo, nil, granted)
+
+	first, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "first", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+	second, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "second", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+	if first.SequenceNumber != 1 || second.SequenceNumber != 2 {
+		t.Errorf("expected sequence numbers 1, 2; got %d, %d", first.SequenceNumber, second.SequenceNumber)
+	}
+}
+
+func TestService_HideObservation_RequiresDeletePermission(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|project-1|observation.create": true}
+	svc := newTestService(repo, nil, granted)
+
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+
+	if err := svc.HideObservation(context.Background(), "user-1", o.ID); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied without observation.delete, got %v", err)
+	}
+
+	granted["user-1|project-1|observation.delete"] = true
+	if err := svc.HideObservation(context.Background(), "user-1", o.ID); err != nil {
+		t.Fatalf("HideObservation: %v", err)
+	}
+	hidden, _ := repo.FindObservationByID(context.Background(), o.ID)
+	if !hidden.IsHidden {
+		t.Error("expected observation to be hidden")
+	}
+}
+
+func TestService_GetObservation_RequiresMembership(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|project-1|observation.create": true}
+	svc := newTestService(repo, map[string]bool{"user-1|project-1": true}, granted)
+
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+
+	if _, err := svc.GetObservation(context.Background(), "stranger", o.ID); !errors.Is(err, ErrNotAMember) {
+		t.Fatalf("expected ErrNotAMember, got %v", err)
+	}
+	if _, err := svc.GetObservation(context.Background(), "user-1", o.ID); err != nil {
+		t.Fatalf("GetObservation: %v", err)
+	}
+}
+
+func TestService_RequestAndConfirmObservationMediaUpload(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|project-1|observation.create": true}
+	svc := newTestService(repo, nil, granted)
+
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+
+	asset, uploadURL, err := svc.RequestObservationMediaUpload(context.Background(), "user-1", o.ID, "image/jpeg", 2048, "mobile", "closeup", nil, nil)
+	if err != nil {
+		t.Fatalf("RequestObservationMediaUpload: %v", err)
+	}
+	if asset.Status != MediaStatusPending {
+		t.Errorf("expected pending status, got %q", asset.Status)
+	}
+	if uploadURL == "" {
+		t.Error("expected a non-empty upload URL")
+	}
+
+	confirmed, err := svc.ConfirmObservationMediaUpload(context.Background(), "user-1", asset.ID)
+	if err != nil {
+		t.Fatalf("ConfirmObservationMediaUpload: %v", err)
+	}
+	if confirmed.Status != MediaStatusAvailable {
+		t.Errorf("expected available status after confirm, got %q", confirmed.Status)
+	}
+
+	if _, err := svc.ConfirmObservationMediaUpload(context.Background(), "user-1", asset.ID); !errors.Is(err, ErrMediaNotPending) {
+		t.Fatalf("expected ErrMediaNotPending on double confirm, got %v", err)
+	}
+}
+
+func TestService_CreateDocument_RequiresUploadPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, nil, nil)
+
+	_, _, err := svc.CreateDocument(context.Background(), "user-1", "project-1", "Permit", CategoryLegal, "application/pdf", 4096)
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied, got %v", err)
+	}
+}
+
+func TestService_CreateAndConfirmDocument(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|project-1|document.upload": true}
+	svc := newTestService(repo, nil, granted)
+
+	doc, uploadURL, err := svc.CreateDocument(context.Background(), "user-1", "project-1", "Permit", CategoryLegal, "application/pdf", 4096)
+	if err != nil {
+		t.Fatalf("CreateDocument: %v", err)
+	}
+	if uploadURL == "" {
+		t.Error("expected a non-empty upload URL")
+	}
+
+	pendingMedia, err := repo.FindMediaAssetByID(context.Background(), doc.MediaAssetID)
+	if err != nil {
+		t.Fatalf("FindMediaAssetByID: %v", err)
+	}
+	if pendingMedia.Status != MediaStatusPending {
+		t.Errorf("expected the document's media asset to start pending, got %q", pendingMedia.Status)
+	}
+	if pendingMedia.OwnerType != OwnerTypeDocument || pendingMedia.OwnerID != doc.ID {
+		t.Errorf("expected media asset owned by the document itself, got owner_type=%q owner_id=%q", pendingMedia.OwnerType, pendingMedia.OwnerID)
+	}
+
+	confirmed, err := svc.ConfirmDocumentUpload(context.Background(), "user-1", doc.ID)
+	if err != nil {
+		t.Fatalf("ConfirmDocumentUpload: %v", err)
+	}
+	_ = confirmed
+	availableMedia, _ := repo.FindMediaAssetByID(context.Background(), doc.MediaAssetID)
+	if availableMedia.Status != MediaStatusAvailable {
+		t.Errorf("expected media asset available after confirm, got %q", availableMedia.Status)
+	}
+}
+
+func TestService_ListDocuments_RequiresMembership(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|project-1|document.upload": true}
+	svc := newTestService(repo, map[string]bool{"user-1|project-1": true}, granted)
+
+	if _, _, err := svc.CreateDocument(context.Background(), "user-1", "project-1", "Permit", CategoryLegal, "application/pdf", 4096); err != nil {
+		t.Fatalf("CreateDocument: %v", err)
+	}
+
+	if _, err := svc.ListDocuments(context.Background(), "stranger", "project-1"); !errors.Is(err, ErrNotAMember) {
+		t.Fatalf("expected ErrNotAMember, got %v", err)
+	}
+	list, err := svc.ListDocuments(context.Background(), "user-1", "project-1")
+	if err != nil {
+		t.Fatalf("ListDocuments: %v", err)
+	}
+	if len(list) != 1 {
+		t.Errorf("expected 1 document, got %d", len(list))
+	}
+}

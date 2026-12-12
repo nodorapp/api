@@ -394,3 +394,26 @@ func TestService_UpdateMembershipRole_OwningOrgMemberSkipsCeilingCheck(t *testin
 		t.Fatalf("UpdateMembershipRole: %v", err)
 	}
 }
+
+func TestService_IsProjectMember(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+
+	isMember, err := svc.IsProjectMember(context.Background(), "creator", p.ID)
+	if err != nil {
+		t.Fatalf("IsProjectMember: %v", err)
+	}
+	if !isMember {
+		t.Error("the project's creator should be a member")
+	}
+
+	isMember, err = svc.IsProjectMember(context.Background(), "stranger", p.ID)
+	if err != nil {
+		t.Fatalf("IsProjectMember: %v", err)
+	}
+	if isMember {
+		t.Error("a user with no membership row should not be reported as a member")
+	}
+}

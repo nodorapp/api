@@ -2,6 +2,7 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -41,6 +42,22 @@ func (s *Service) GetProject(ctx context.Context, userID, projectID string) (Pro
 		return Project{}, err
 	}
 	return s.repo.FindProjectByID(ctx, projectID)
+}
+
+// IsProjectMember reports whether userID has an active project_memberships
+// row for projectID — the membership-only read gate other modules
+// (observations) need, distinct from CheckProjectPermission's specific
+// permission check: a project member with a read-only role (e.g.
+// "observer", which carries no permissions at all) is still a member.
+func (s *Service) IsProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
+	_, err := s.repo.FindMembership(ctx, projectID, userID)
+	if err != nil {
+		if errors.Is(err, ErrNotAMember) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Service) ListProjects(ctx context.Context, organizationID string) ([]Project, error) {
