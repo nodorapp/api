@@ -1,1 +1,52 @@
 package organizations
+
+import "context"
+
+// PermissionChecker is the authorization entry point this module calls
+// before any mutating operation. Implemented by rbac.Service; declared
+// here, not imported from internal/rbac, to keep this module decoupled
+// from rbac's concrete adapter (ADR-0016).
+type PermissionChecker interface {
+	CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error)
+}
+
+// Repository persists organizations, memberships, user profiles, invites,
+// and platform admins. Implemented by internal/organizations/postgres.
+type Repository interface {
+	CreateOrganizationWithOwner(ctx context.Context, ownerUserID, name, taxID string) (Organization, error)
+	FindOrganizationByID(ctx context.Context, organizationID string) (Organization, error)
+	UpdateOrganization(ctx context.Context, organizationID, name, taxID string) (Organization, error)
+	SoftDeleteOrganization(ctx context.Context, organizationID string) error
+	ListOrganizationsByUser(ctx context.Context, userID string) ([]Organization, error)
+
+	FindMembership(ctx context.Context, organizationID, userID string) (Membership, error)
+	ListMemberships(ctx context.Context, organizationID string) ([]Membership, error)
+	UpdateMembershipRole(ctx context.Context, organizationID, userID, roleID string) error
+	DeleteMembership(ctx context.Context, organizationID, userID string) error
+
+	FindUserProfile(ctx context.Context, userID string) (UserProfile, error)
+	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (UserProfile, error)
+
+	// FindSystemRoleID looks up a system role's id by scope and name (e.g.
+	// the organization-scoped "owner" role seeded by the schema
+	// migration), so callers don't hardcode a role UUID.
+	FindSystemRoleID(ctx context.Context, scope, name string) (string, error)
+
+	CreateInvite(ctx context.Context, inv Invite) (Invite, error)
+	FindInviteByToken(ctx context.Context, token string) (Invite, error)
+	ListPendingInvites(ctx context.Context, organizationID string) ([]Invite, error)
+	MarkInviteAccepted(ctx context.Context, inviteID string) error
+	DeleteInvite(ctx context.Context, organizationID, inviteID string) error
+
+	// AddOrgMembership and AddProjectMembership back AcceptInvite: joining
+	// an organization, and optionally the projects named in
+	// invites.project_scopes, in one accept call.
+	AddOrgMembership(ctx context.Context, organizationID, userID, roleID, invitedBy string) error
+	AddProjectMembership(ctx context.Context, projectID, organizationID, userID, roleID string) error
+
+	IsPlatformAdmin(ctx context.Context, userID string) (bool, error)
+	ListPlatformAdmins(ctx context.Context) ([]string, error)
+	AddPlatformAdmin(ctx context.Context, userID string) error
+	RemovePlatformAdmin(ctx context.Context, userID string) error
+	CountPlatformAdmins(ctx context.Context) (int, error)
+}

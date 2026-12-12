@@ -1,1 +1,254 @@
 package organizations
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// inviteTTL is how long an invite stays redeemable. No ADR or plan.md
+// entry sets this; seven days is a reasonable default for an invite link,
+// matching the shape of common systems' own invite TTLs.
+const inviteTTL = 7 * 24 * time.Hour
+
+// Service is the organizations module's domain core (ADR-0016): creating
+// and managing organizations, their memberships, invites, and the
+// platform's own admin list. It depends only on Repository and
+// PermissionChecker, never on a concrete adapter.
+type Service struct {
+	repo        Repository
+	permissions PermissionChecker
+}
+
+func NewService(repo Repository, permissions PermissionChecker) *Service {
+	return &Service{repo: repo, permissions: permissions}
+}
+
+// CreateOrganization creates a new organization and makes its creator the
+// owner (the system "owner" role, ADR-0025) — every organization is
+// created with exactly one owner, never zero.
+func (s *Service) CreateOrganization(ctx context.Context, creatorUserID, name, taxID string) (Organization, error) {
+	return s.repo.CreateOrganizationWithOwner(ctx, creatorUserID, name, taxID)
+}
+
+func (s *Service) GetOrganization(ctx context.Context, userID, organizationID string) (Organization, error) {
+	if _, err := s.repo.FindMembership(ctx, organizationID, userID); err != nil {
+		return Organization{}, err
+	}
+	return s.repo.FindOrganizationByID(ctx, organizationID)
+}
+
+func (s *Service) ListMyOrganizations(ctx context.Context, userID string) ([]Organization, error) {
+	return s.repo.ListOrganizationsByUser(ctx, userID)
+}
+
+func (s *Service) UpdateOrganization(ctx context.Context, userID, organizationID, name, taxID string) (Organization, error) {
+	if err := s.requirePermission(ctx, userID, organizationID, "organization.update"); err != nil {
+		return Organization{}, err
+	}
+	return s.repo.UpdateOrganization(ctx, organizationID, name, taxID)
+}
+
+func (s *Service) DeleteOrganization(ctx context.Context, userID, organizationID string) error {
+	if err := s.requirePermission(ctx, userID, organizationID, "organization.delete"); err != nil {
+		return err
+	}
+	return s.repo.SoftDeleteOrganization(ctx, organizationID)
+}
+
+func (s *Service) ListMembers(ctx context.Context, userID, organizationID string) ([]Membership, error) {
+	if _, err := s.repo.FindMembership(ctx, organizationID, userID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListMemberships(ctx, organizationID)
+}
+
+// UpdateMemberRole changes a member's role. Reuses 'member.invite' as the
+// gating permission: there's no separate catalog entry for "change an
+// existing member's role" (ADR-0025's seed catalog doesn't have one), and
+// whoever can invite a member with a given role can reasonably also
+// reassign that role afterward.
+func (s *Service) UpdateMemberRole(ctx context.Context, actingUserID, organizationID, targetUserID, roleID string) error {
+	if err := s.requirePermission(ctx, actingUserID, organizationID, "member.invite"); err != nil {
+		return err
+	}
+	return s.repo.UpdateMembershipRole(ctx, organizationID, targetUserID, roleID)
+}
+
+func (s *Service) RemoveMember(ctx context.Context, actingUserID, organizationID, targetUserID string) error {
+	if err := s.requirePermission(ctx, actingUserID, organizationID, "member.remove"); err != nil {
+		return err
+	}
+
+	target, err := s.repo.FindMembership(ctx, organizationID, targetUserID)
+	if err != nil {
+		return err
+	}
+	if target.IsOwner {
+		return ErrCannotRemoveOwner
+	}
+
+	return s.repo.DeleteMembership(ctx, organizationID, targetUserID)
+}
+
+// FindSystemRoleID resolves a seeded system role's id by scope and name
+// (e.g. "organization"/"member"), so a request can name a role by its
+// well-known name instead of a client having to already know its UUID.
+// Not permission-gated: the system role list is identical for every
+// organization, so it carries no information worth protecting.
+func (s *Service) FindSystemRoleID(ctx context.Context, scope, name string) (string, error) {
+	return s.repo.FindSystemRoleID(ctx, scope, name)
+}
+
+func (s *Service) GetMyProfile(ctx context.Context, userID string) (UserProfile, error) {
+	return s.repo.FindUserProfile(ctx, userID)
+}
+
+func (s *Service) UpdateMyProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (UserProfile, error) {
+	return s.repo.UpdateUserProfile(ctx, userID, displayName, phone, avatarURL)
+}
+
+// CreateInvite requires 'member.invite'. The token is a high-entropy
+// opaque value, like the sessions module's refresh token — unlike that
+// token, it isn't hashed before storage, because an invite is looked up
+// by the token itself (there's no separate "login" step that only ever
+// needs the hash) and it's single-use/short-lived rather than a
+// long-lived credential.
+func (s *Service) CreateInvite(ctx context.Context, actingUserID, organizationID, email, roleID string, projectScopes []ProjectScope) (Invite, error) {
+	if err := s.requirePermission(ctx, actingUserID, organizationID, "member.invite"); err != nil {
+		return Invite{}, err
+	}
+
+	token, err := newInviteToken()
+	if err != nil {
+		return Invite{}, fmt.Errorf("generating invite token: %w", err)
+	}
+
+	return s.repo.CreateInvite(ctx, Invite{
+		OrganizationID: organizationID,
+		Email:          email,
+		RoleID:         roleID,
+		ProjectScopes:  projectScopes,
+		SenderID:       actingUserID,
+		Token:          token,
+		ExpiresAt:      time.Now().Add(inviteTTL),
+	})
+}
+
+func (s *Service) ListPendingInvites(ctx context.Context, actingUserID, organizationID string) ([]Invite, error) {
+	if err := s.requirePermission(ctx, actingUserID, organizationID, "member.invite"); err != nil {
+		return nil, err
+	}
+	return s.repo.ListPendingInvites(ctx, organizationID)
+}
+
+func (s *Service) RevokeInvite(ctx context.Context, actingUserID, organizationID, inviteID string) error {
+	if err := s.requirePermission(ctx, actingUserID, organizationID, "member.invite"); err != nil {
+		return err
+	}
+	return s.repo.DeleteInvite(ctx, organizationID, inviteID)
+}
+
+// AcceptInvite redeems an invite for the already-authenticated user who
+// presents it. The user's account itself was already created-or-found by
+// POST /auth/login (ADR-0029) before this is ever called — register vs.
+// already-registered is handled entirely by that earlier login step, not
+// here; this only has to confirm the invite was actually addressed to
+// this account, via its email.
+func (s *Service) AcceptInvite(ctx context.Context, userID, userEmail, token string) error {
+	invite, err := s.repo.FindInviteByToken(ctx, token)
+	if err != nil {
+		return err
+	}
+	if invite.AcceptedAt != nil {
+		return ErrInviteAlreadyAccepted
+	}
+	if time.Now().After(invite.ExpiresAt) {
+		return ErrInviteExpired
+	}
+	if !strings.EqualFold(invite.Email, userEmail) {
+		return ErrInviteEmailMismatch
+	}
+
+	if _, err := s.repo.FindMembership(ctx, invite.OrganizationID, userID); err == nil {
+		return ErrAlreadyMember
+	}
+
+	if err := s.repo.AddOrgMembership(ctx, invite.OrganizationID, userID, invite.RoleID, invite.SenderID); err != nil {
+		return fmt.Errorf("adding org membership: %w", err)
+	}
+
+	for _, scope := range invite.ProjectScopes {
+		if err := s.repo.AddProjectMembership(ctx, scope.ProjectID, invite.OrganizationID, userID, scope.RoleID); err != nil {
+			return fmt.Errorf("adding project membership for project %s: %w", scope.ProjectID, err)
+		}
+	}
+
+	return s.repo.MarkInviteAccepted(ctx, invite.ID)
+}
+
+func (s *Service) ListPlatformAdmins(ctx context.Context, actingUserID string) ([]string, error) {
+	if err := s.requirePlatformAdmin(ctx, actingUserID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListPlatformAdmins(ctx)
+}
+
+func (s *Service) AddPlatformAdmin(ctx context.Context, actingUserID, targetUserID string) error {
+	if err := s.requirePlatformAdmin(ctx, actingUserID); err != nil {
+		return err
+	}
+	return s.repo.AddPlatformAdmin(ctx, targetUserID)
+}
+
+// RemovePlatformAdmin protects the platform from ever being left without
+// a superadmin, the same invariant ADR-0025 enforces for an organization's
+// owner role.
+func (s *Service) RemovePlatformAdmin(ctx context.Context, actingUserID, targetUserID string) error {
+	if err := s.requirePlatformAdmin(ctx, actingUserID); err != nil {
+		return err
+	}
+
+	count, err := s.repo.CountPlatformAdmins(ctx)
+	if err != nil {
+		return fmt.Errorf("counting platform admins: %w", err)
+	}
+	if count <= 1 {
+		return ErrCannotRemoveLastPlatformAdmin
+	}
+
+	return s.repo.RemovePlatformAdmin(ctx, targetUserID)
+}
+
+func (s *Service) requirePermission(ctx context.Context, userID, organizationID, permissionKey string) error {
+	allowed, err := s.permissions.CheckOrgPermission(ctx, userID, organizationID, permissionKey)
+	if err != nil {
+		return fmt.Errorf("checking permission: %w", err)
+	}
+	if !allowed {
+		return ErrPermissionDenied
+	}
+	return nil
+}
+
+func (s *Service) requirePlatformAdmin(ctx context.Context, userID string) error {
+	isAdmin, err := s.repo.IsPlatformAdmin(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("checking platform admin status: %w", err)
+	}
+	if !isAdmin {
+		return ErrNotPlatformAdmin
+	}
+	return nil
+}
+
+func newInviteToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}

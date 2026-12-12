@@ -1,1 +1,58 @@
 package organizations
+
+import "time"
+
+type Organization struct {
+	ID               string
+	Name             string
+	TaxID            string
+	StripeCustomerID string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// Membership is a user's role within one organization (org_memberships).
+type Membership struct {
+	ID             string
+	OrganizationID string
+	UserID         string
+	UserEmail      string
+	UserName       string
+	RoleID         string
+	RoleName       string
+	IsOwner        bool
+	InvitedBy      string
+	CreatedAt      time.Time
+}
+
+type UserProfile struct {
+	ID          string
+	Email       string
+	DisplayName string
+	Phone       string
+	AvatarURL   string
+}
+
+// ProjectScope is one project-level role grant bundled into an invite
+// (invites.project_scopes). Not documented beyond its column existing in
+// the schema (no ADR or model.md entry defines its shape) — this is the
+// minimal shape that lets an invite grant project access in the same step
+// as organization access, the plainest reading of "project_scopes".
+type ProjectScope struct {
+	ProjectID string
+	RoleID    string
+}
+
+// Invite is a pending or resolved invitation to join an organization.
+type Invite struct {
+	ID             string
+	OrganizationID string
+	Email          string
+	RoleID         string
+	ProjectScopes  []ProjectScope
+	SenderID       string
+	Token          string
+	ExpiresAt      time.Time
+	AcceptedAt     *time.Time
+	CreatedAt      time.Time
+}

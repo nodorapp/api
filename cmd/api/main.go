@@ -17,11 +17,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/nodorapp/api/internal/organizations"
+	orgshttp "github.com/nodorapp/api/internal/organizations/http"
+	orgspg "github.com/nodorapp/api/internal/organizations/postgres"
 	"github.com/nodorapp/api/internal/platform/auth"
 	"github.com/nodorapp/api/internal/platform/config"
 	"github.com/nodorapp/api/internal/platform/db"
 	"github.com/nodorapp/api/internal/platform/httpserver"
 	"github.com/nodorapp/api/internal/platform/redisclient"
+	"github.com/nodorapp/api/internal/rbac"
+	rbachttp "github.com/nodorapp/api/internal/rbac/http"
+	rbacpg "github.com/nodorapp/api/internal/rbac/postgres"
 	"github.com/nodorapp/api/internal/sessions"
 	sessionshttp "github.com/nodorapp/api/internal/sessions/http"
 	sessionspg "github.com/nodorapp/api/internal/sessions/postgres"
@@ -62,9 +68,14 @@ func main() {
 		accessTokens,
 	)
 
+	rbacService := rbac.NewService(rbacpg.NewRepository(pool))
+	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(pool, redisClient))
 	sessionshttp.NewHandlers(sessionsService).Register(mux, auth.RequireAuth(accessTokens))
+	rbachttp.NewHandlers(rbacService).Register(mux, auth.RequireAuth(accessTokens))
+	orgshttp.NewHandlers(orgsService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 

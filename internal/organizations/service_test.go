@@ -1,0 +1,429 @@
+package organizations
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// fakeRepository is an in-memory Repository used to test Service's
+// orchestration logic without a real Postgres instance (ADR-0016).
+type fakeRepository struct {
+	orgs               map[string]Organization
+	memberships        map[string]Membership // "orgID|userID" -> membership
+	profiles           map[string]UserProfile
+	invites            map[string]Invite // by token
+	platformAdmins     map[string]bool
+	systemRoleIDs      map[string]string // "scope|name" -> role id
+	projectMemberships []string          // "projectID|orgID|userID|roleID" log, for assertions
+	nextSeq            int
+}
+
+func newFakeRepository() *fakeRepository {
+	return &fakeRepository{
+		orgs:           map[string]Organization{},
+		memberships:    map[string]Membership{},
+		profiles:       map[string]UserProfile{},
+		invites:        map[string]Invite{},
+		platformAdmins: map[string]bool{},
+		systemRoleIDs:  map[string]string{"organization|owner": "role-owner", "organization|member": "role-member"},
+	}
+}
+
+func (f *fakeRepository) nextID(prefix string) string {
+	f.nextSeq++
+	return fmt.Sprintf("%s-%d", prefix, f.nextSeq)
+}
+
+func (f *fakeRepository) CreateOrganizationWithOwner(ctx context.Context, ownerUserID, name, taxID string) (Organization, error) {
+	org := Organization{ID: f.nextID("org"), Name: name, TaxID: taxID, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	f.orgs[org.ID] = org
+	f.memberships[org.ID+"|"+ownerUserID] = Membership{
+		ID: f.nextID("mem"), OrganizationID: org.ID, UserID: ownerUserID,
+		RoleID: f.systemRoleIDs["organization|owner"], RoleName: "owner", IsOwner: true,
+	}
+	return org, nil
+}
+
+func (f *fakeRepository) FindOrganizationByID(ctx context.Context, organizationID string) (Organization, error) {
+	o, ok := f.orgs[organizationID]
+	if !ok {
+		return Organization{}, ErrOrganizationNotFound
+	}
+	return o, nil
+}
+
+func (f *fakeRepository) UpdateOrganization(ctx context.Context, organizationID, name, taxID string) (Organization, error) {
+	o, ok := f.orgs[organizationID]
+	if !ok {
+		return Organization{}, ErrOrganizationNotFound
+	}
+	o.Name, o.TaxID = name, taxID
+	f.orgs[organizationID] = o
+	return o, nil
+}
+
+func (f *fakeRepository) SoftDeleteOrganization(ctx context.Context, organizationID string) error {
+	if _, ok := f.orgs[organizationID]; !ok {
+		return ErrOrganizationNotFound
+	}
+	delete(f.orgs, organizationID)
+	return nil
+}
+
+func (f *fakeRepository) ListOrganizationsByUser(ctx context.Context, userID string) ([]Organization, error) {
+	var out []Organization
+	for key, m := range f.memberships {
+		_ = key
+		if m.UserID == userID {
+			out = append(out, f.orgs[m.OrganizationID])
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) FindMembership(ctx context.Context, organizationID, userID string) (Membership, error) {
+	m, ok := f.memberships[organizationID+"|"+userID]
+	if !ok {
+		return Membership{}, ErrNotAMember
+	}
+	return m, nil
+}
+
+func (f *fakeRepository) ListMemberships(ctx context.Context, organizationID string) ([]Membership, error) {
+	var out []Membership
+	for _, m := range f.memberships {
+		if m.OrganizationID == organizationID {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) UpdateMembershipRole(ctx context.Context, organizationID, userID, roleID string) error {
+	m, ok := f.memberships[organizationID+"|"+userID]
+	if !ok {
+		return ErrMemberNotFound
+	}
+	m.RoleID = roleID
+	m.IsOwner = roleID == f.systemRoleIDs["organization|owner"]
+	f.memberships[organizationID+"|"+userID] = m
+	return nil
+}
+
+func (f *fakeRepository) DeleteMembership(ctx context.Context, organizationID, userID string) error {
+	key := organizationID + "|" + userID
+	if _, ok := f.memberships[key]; !ok {
+		return ErrMemberNotFound
+	}
+	delete(f.memberships, key)
+	return nil
+}
+
+func (f *fakeRepository) FindUserProfile(ctx context.Context, userID string) (UserProfile, error) {
+	p, ok := f.profiles[userID]
+	if !ok {
+		return UserProfile{ID: userID, Email: userID + "@example.com"}, nil
+	}
+	return p, nil
+}
+
+func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (UserProfile, error) {
+	p := UserProfile{ID: userID, Email: userID + "@example.com", DisplayName: displayName, Phone: phone, AvatarURL: avatarURL}
+	f.profiles[userID] = p
+	return p, nil
+}
+
+func (f *fakeRepository) FindSystemRoleID(ctx context.Context, scope, name string) (string, error) {
+	id, ok := f.systemRoleIDs[scope+"|"+name]
+	if !ok {
+		return "", ErrSystemRoleNotFound
+	}
+	return id, nil
+}
+
+func (f *fakeRepository) CreateInvite(ctx context.Context, inv Invite) (Invite, error) {
+	inv.ID = f.nextID("invite")
+	inv.CreatedAt = time.Now()
+	f.invites[inv.Token] = inv
+	return inv, nil
+}
+
+func (f *fakeRepository) FindInviteByToken(ctx context.Context, token string) (Invite, error) {
+	inv, ok := f.invites[token]
+	if !ok {
+		return Invite{}, ErrInviteNotFound
+	}
+	return inv, nil
+}
+
+func (f *fakeRepository) ListPendingInvites(ctx context.Context, organizationID string) ([]Invite, error) {
+	var out []Invite
+	for _, inv := range f.invites {
+		if inv.OrganizationID == organizationID && inv.AcceptedAt == nil {
+			out = append(out, inv)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) MarkInviteAccepted(ctx context.Context, inviteID string) error {
+	for token, inv := range f.invites {
+		if inv.ID == inviteID {
+			now := time.Now()
+			inv.AcceptedAt = &now
+			f.invites[token] = inv
+			return nil
+		}
+	}
+	return ErrInviteNotFound
+}
+
+func (f *fakeRepository) DeleteInvite(ctx context.Context, organizationID, inviteID string) error {
+	for token, inv := range f.invites {
+		if inv.ID == inviteID && inv.OrganizationID == organizationID {
+			delete(f.invites, token)
+			return nil
+		}
+	}
+	return ErrInviteNotFound
+}
+
+func (f *fakeRepository) AddOrgMembership(ctx context.Context, organizationID, userID, roleID, invitedBy string) error {
+	f.memberships[organizationID+"|"+userID] = Membership{
+		ID: f.nextID("mem"), OrganizationID: organizationID, UserID: userID, RoleID: roleID, InvitedBy: invitedBy,
+	}
+	return nil
+}
+
+func (f *fakeRepository) AddProjectMembership(ctx context.Context, projectID, organizationID, userID, roleID string) error {
+	f.projectMemberships = append(f.projectMemberships, fmt.Sprintf("%s|%s|%s|%s", projectID, organizationID, userID, roleID))
+	return nil
+}
+
+func (f *fakeRepository) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
+	return f.platformAdmins[userID], nil
+}
+
+func (f *fakeRepository) ListPlatformAdmins(ctx context.Context) ([]string, error) {
+	var out []string
+	for id, ok := range f.platformAdmins {
+		if ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) AddPlatformAdmin(ctx context.Context, userID string) error {
+	f.platformAdmins[userID] = true
+	return nil
+}
+
+func (f *fakeRepository) RemovePlatformAdmin(ctx context.Context, userID string) error {
+	delete(f.platformAdmins, userID)
+	return nil
+}
+
+func (f *fakeRepository) CountPlatformAdmins(ctx context.Context) (int, error) {
+	count := 0
+	for _, ok := range f.platformAdmins {
+		if ok {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// fakePermissionChecker grants exactly the permissions listed, regardless
+// of who asks — Service's own authorization logic (owner protection, last
+// platform admin, email matching) is what these tests exercise, not
+// rbac's own permission evaluation (covered by rbac/service_test.go).
+type fakePermissionChecker struct {
+	granted map[string]bool // "userID|orgID|key" -> true
+}
+
+func (f fakePermissionChecker) CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error) {
+	return f.granted[userID+"|"+organizationID+"|"+permissionKey], nil
+}
+
+func TestService_CreateOrganization_CreatorBecomesOwner(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{})
+
+	org, err := svc.CreateOrganization(context.Background(), "user-1", "Acme", "")
+	if err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+
+	membership, err := repo.FindMembership(context.Background(), org.ID, "user-1")
+	if err != nil {
+		t.Fatalf("FindMembership: %v", err)
+	}
+	if !membership.IsOwner {
+		t.Error("organization creator should hold the owner role")
+	}
+}
+
+func TestService_RemoveMember_ProtectsOwner(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"admin-1|org-1|member.remove": true}})
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+
+	err := svc.RemoveMember(context.Background(), "admin-1", org.ID, "owner-1")
+	if !errors.Is(err, ErrCannotRemoveOwner) {
+		t.Fatalf("RemoveMember error = %v, want ErrCannotRemoveOwner", err)
+	}
+}
+
+func TestService_RemoveMember_RequiresPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}) // nothing granted
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+	repo.AddOrgMembership(context.Background(), org.ID, "member-1", "role-member", "owner-1")
+
+	err := svc.RemoveMember(context.Background(), "no-permission-user", org.ID, "member-1")
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("RemoveMember error = %v, want ErrPermissionDenied", err)
+	}
+}
+
+func TestService_AcceptInvite_RejectsEmailMismatch(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}})
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+	invite, err := svc.CreateInvite(context.Background(), "owner-1", org.ID, "invited@example.com", "role-member", nil)
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+
+	err = svc.AcceptInvite(context.Background(), "user-2", "someone-else@example.com", invite.Token)
+	if !errors.Is(err, ErrInviteEmailMismatch) {
+		t.Fatalf("AcceptInvite error = %v, want ErrInviteEmailMismatch", err)
+	}
+}
+
+func TestService_AcceptInvite_RejectsExpired(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{})
+
+	repo.invites["tok-expired"] = Invite{
+		ID: "invite-1", OrganizationID: "org-1", Email: "invited@example.com",
+		RoleID: "role-member", Token: "tok-expired", ExpiresAt: time.Now().Add(-time.Hour),
+	}
+
+	err := svc.AcceptInvite(context.Background(), "user-2", "invited@example.com", "tok-expired")
+	if !errors.Is(err, ErrInviteExpired) {
+		t.Fatalf("AcceptInvite error = %v, want ErrInviteExpired", err)
+	}
+}
+
+func TestService_AcceptInvite_RejectsAlreadyAccepted(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{})
+
+	acceptedAt := time.Now().Add(-time.Minute)
+	repo.invites["tok-used"] = Invite{
+		ID: "invite-1", OrganizationID: "org-1", Email: "invited@example.com",
+		RoleID: "role-member", Token: "tok-used", ExpiresAt: time.Now().Add(time.Hour), AcceptedAt: &acceptedAt,
+	}
+
+	err := svc.AcceptInvite(context.Background(), "user-2", "invited@example.com", "tok-used")
+	if !errors.Is(err, ErrInviteAlreadyAccepted) {
+		t.Fatalf("AcceptInvite error = %v, want ErrInviteAlreadyAccepted", err)
+	}
+}
+
+func TestService_AcceptInvite_Success(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}})
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+	invite, err := svc.CreateInvite(context.Background(), "owner-1", org.ID, "invited@example.com",
+		"role-member", []ProjectScope{{ProjectID: "project-1", RoleID: "role-collaborator"}})
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+
+	// Case-insensitive match (citext semantics), matching organizations.Invite.Email's source column.
+	err = svc.AcceptInvite(context.Background(), "user-2", "INVITED@example.com", invite.Token)
+	if err != nil {
+		t.Fatalf("AcceptInvite: %v", err)
+	}
+
+	membership, err := repo.FindMembership(context.Background(), org.ID, "user-2")
+	if err != nil {
+		t.Fatalf("expected an org membership after accepting, got: %v", err)
+	}
+	if membership.RoleID != "role-member" {
+		t.Errorf("membership role = %s, want role-member", membership.RoleID)
+	}
+	if len(repo.projectMemberships) != 1 {
+		t.Errorf("expected 1 project membership from project_scopes, got %d", len(repo.projectMemberships))
+	}
+
+	reAccept := svc.AcceptInvite(context.Background(), "user-3", "invited@example.com", invite.Token)
+	if !errors.Is(reAccept, ErrInviteAlreadyAccepted) {
+		t.Errorf("re-accepting a consumed invite = %v, want ErrInviteAlreadyAccepted", reAccept)
+	}
+}
+
+func TestService_AcceptInvite_RejectsIfAlreadyMember(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{})
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+	// An invite addressed to the org's own owner, at the owner's real
+	// profile email — accepting it should fail because owner-1 is already
+	// a member, not because of an email mismatch.
+	repo.invites["tok-self"] = Invite{
+		ID: "invite-1", OrganizationID: org.ID, Email: "owner-1@example.com",
+		RoleID: "role-member", Token: "tok-self", ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	err := svc.AcceptInvite(context.Background(), "owner-1", "owner-1@example.com", "tok-self")
+	if !errors.Is(err, ErrAlreadyMember) {
+		t.Fatalf("AcceptInvite error = %v, want ErrAlreadyMember", err)
+	}
+}
+
+func TestService_RemovePlatformAdmin_ProtectsLastAdmin(t *testing.T) {
+	repo := newFakeRepository()
+	repo.platformAdmins["admin-1"] = true
+	svc := NewService(repo, fakePermissionChecker{})
+
+	err := svc.RemovePlatformAdmin(context.Background(), "admin-1", "admin-1")
+	if !errors.Is(err, ErrCannotRemoveLastPlatformAdmin) {
+		t.Fatalf("RemovePlatformAdmin error = %v, want ErrCannotRemoveLastPlatformAdmin", err)
+	}
+}
+
+func TestService_RemovePlatformAdmin_RequiresCallerToBeAdmin(t *testing.T) {
+	repo := newFakeRepository()
+	repo.platformAdmins["admin-1"] = true
+	svc := NewService(repo, fakePermissionChecker{})
+
+	err := svc.RemovePlatformAdmin(context.Background(), "not-an-admin", "admin-1")
+	if !errors.Is(err, ErrNotPlatformAdmin) {
+		t.Fatalf("RemovePlatformAdmin error = %v, want ErrNotPlatformAdmin", err)
+	}
+}
+
+func TestService_RemovePlatformAdmin_AllowsRemovalWhenMoreThanOne(t *testing.T) {
+	repo := newFakeRepository()
+	repo.platformAdmins["admin-1"] = true
+	repo.platformAdmins["admin-2"] = true
+	svc := NewService(repo, fakePermissionChecker{})
+
+	if err := svc.RemovePlatformAdmin(context.Background(), "admin-1", "admin-2"); err != nil {
+		t.Fatalf("RemovePlatformAdmin: %v", err)
+	}
+	if repo.platformAdmins["admin-2"] {
+		t.Error("admin-2 should have been removed")
+	}
+}
