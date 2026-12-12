@@ -51,6 +51,9 @@ import (
 	"github.com/nodorapp/api/internal/sync"
 	synchttp "github.com/nodorapp/api/internal/sync/http"
 	syncpg "github.com/nodorapp/api/internal/sync/postgres"
+	"github.com/nodorapp/api/internal/tickets"
+	ticketshttp "github.com/nodorapp/api/internal/tickets/http"
+	ticketspg "github.com/nodorapp/api/internal/tickets/postgres"
 )
 
 func main() {
@@ -105,6 +108,8 @@ func main() {
 		projectCreatorAdapter{projectsService}, observationsSyncAdapter{observationsService},
 		observationsSyncAdapter{observationsService}, checklistsSyncAdapter{checklistsService}, minutesSyncAdapter{minutesService})
 
+	ticketsService := tickets.NewService(ticketspg.NewRepository(pool), orgsService, rbacService, rbacService, ticketsMediaAdapter{observationsService})
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(pool, redisClient))
 	sessionshttp.NewHandlers(sessionsService).Register(mux, auth.RequireAuth(accessTokens))
@@ -116,6 +121,7 @@ func main() {
 	minuteshttp.NewHandlers(minutesService).Register(mux, auth.RequireAuth(accessTokens))
 	billinghttp.NewHandlers(billingService).Register(mux, auth.RequireAuth(accessTokens))
 	synchttp.NewHandlers(syncService).Register(mux, auth.RequireAuth(accessTokens))
+	ticketshttp.NewHandlers(ticketsService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 
@@ -233,6 +239,49 @@ func (a minutesSyncAdapter) CreateMinute(ctx context.Context, userID, projectID,
 		return "", err
 	}
 	return m.ID, nil
+}
+
+// ticketsMediaAdapter lets tickets.Service attach files to a ticket
+// message through observations.Service's owner-type-agnostic media
+// primitives (RequestMediaUpload/ConfirmMediaUpload/ListMediaByOwner),
+// without tickets importing observations' concrete MediaAsset type
+// (ADR-0016). DownloadURL is already owner-agnostic on *observations.Service
+// and its signature already matches tickets.MediaAttacher's exactly, so
+// it's promoted through the embedded field with no override needed.
+type ticketsMediaAdapter struct {
+	*observations.Service
+}
+
+func (a ticketsMediaAdapter) RequestMediaUpload(ctx context.Context, userID, ownerType, ownerID string, keySegments []string, mimeType string, sizeBytes int64, uploadedFrom, comment string) (tickets.Attachment, string, error) {
+	asset, url, err := a.Service.RequestMediaUpload(ctx, userID, ownerType, ownerID, keySegments, mimeType, sizeBytes, uploadedFrom, comment)
+	if err != nil {
+		return tickets.Attachment{}, "", err
+	}
+	return toTicketAttachment(asset), url, nil
+}
+
+func (a ticketsMediaAdapter) ConfirmMediaUpload(ctx context.Context, mediaAssetID, ownerType string) (tickets.Attachment, error) {
+	asset, err := a.Service.ConfirmMediaUpload(ctx, mediaAssetID, ownerType)
+	if err != nil {
+		return tickets.Attachment{}, err
+	}
+	return toTicketAttachment(asset), nil
+}
+
+func (a ticketsMediaAdapter) ListMediaByOwner(ctx context.Context, ownerType, ownerID string) ([]tickets.Attachment, error) {
+	list, err := a.Service.ListMediaByOwner(ctx, ownerType, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]tickets.Attachment, len(list))
+	for i, m := range list {
+		out[i] = toTicketAttachment(m)
+	}
+	return out, nil
+}
+
+func toTicketAttachment(m observations.MediaAsset) tickets.Attachment {
+	return tickets.Attachment{ID: m.ID, OwnerID: m.OwnerID, StorageKey: m.StorageKey, MimeType: m.MimeType, SizeBytes: m.SizeBytes, Status: m.Status}
 }
 
 // healthzHandler reports whether the API can reach Postgres and Redis, so

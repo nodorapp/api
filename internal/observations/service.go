@@ -254,6 +254,61 @@ func (s *Service) DownloadURL(ctx context.Context, mediaAssetID string) (string,
 	return s.storage.PresignDownload(ctx, asset.StorageKey)
 }
 
+// RequestMediaUpload, ConfirmMediaUpload, and ListMediaByOwner are the
+// owner-type-agnostic primitives behind RequestObservationMediaUpload/
+// ConfirmObservationMediaUpload/ListObservationMedia above, exposed as a
+// capability other modules can call (the same "capability, not an
+// auto-enforced rule" boundary billing.IncrementUsage drew in Phase 7):
+// media_assets.owner_type already anticipates 'ticket_message' (see
+// domain.go), so the tickets module (Phase 9) attaches files to a ticket
+// message through these, after doing its own 'ticket.respond'
+// permission check — unlike the observation-specific methods above,
+// these three trust the caller and don't re-check permission themselves.
+func (s *Service) RequestMediaUpload(ctx context.Context, userID, ownerType, ownerID string, keySegments []string, mimeType string, sizeBytes int64, uploadedFrom, comment string) (MediaAsset, string, error) {
+	if uploadedFrom == "" {
+		uploadedFrom = "mobile"
+	}
+	key, err := storageKey(keySegments...)
+	if err != nil {
+		return MediaAsset{}, "", fmt.Errorf("generating storage key: %w", err)
+	}
+	asset, err := s.repo.CreateMediaAsset(ctx, MediaAsset{
+		OwnerType: ownerType, OwnerID: ownerID, StorageKey: key,
+		MimeType: mimeType, SizeBytes: sizeBytes, Comment: comment,
+		Status: MediaStatusPending, UploadedFrom: uploadedFrom, CreatedBy: userID,
+	})
+	if err != nil {
+		return MediaAsset{}, "", fmt.Errorf("creating media asset: %w", err)
+	}
+	url, err := s.storage.PresignUpload(ctx, key, mimeType)
+	if err != nil {
+		return MediaAsset{}, "", fmt.Errorf("presigning upload: %w", err)
+	}
+	return asset, url, nil
+}
+
+func (s *Service) ConfirmMediaUpload(ctx context.Context, mediaAssetID, ownerType string) (MediaAsset, error) {
+	asset, err := s.repo.FindMediaAssetByID(ctx, mediaAssetID)
+	if err != nil {
+		return MediaAsset{}, err
+	}
+	if asset.OwnerType != ownerType {
+		return MediaAsset{}, ErrInvalidOwnerType
+	}
+	if asset.Status != MediaStatusPending {
+		return MediaAsset{}, ErrMediaNotPending
+	}
+	if err := s.repo.MarkMediaAssetAvailable(ctx, mediaAssetID); err != nil {
+		return MediaAsset{}, err
+	}
+	asset.Status = MediaStatusAvailable
+	return asset, nil
+}
+
+func (s *Service) ListMediaByOwner(ctx context.Context, ownerType, ownerID string) ([]MediaAsset, error) {
+	return s.repo.ListMediaAssetsByOwner(ctx, ownerType, ownerID)
+}
+
 func (s *Service) requireMembership(ctx context.Context, userID, projectID string) error {
 	isMember, err := s.members.IsProjectMember(ctx, userID, projectID)
 	if err != nil {
