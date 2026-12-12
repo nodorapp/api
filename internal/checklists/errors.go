@@ -27,4 +27,10 @@ var (
 	// and doesn't belong to the project's owning organization, so this
 	// project can't instantiate it.
 	ErrTemplateNotVisible = errors.New("checklist template is not available to this project")
+
+	// ErrTemplateNotPurchased means a master template is premium
+	// (checklist_templates.is_premium) and the instantiating project's
+	// organization holds no succeeded purchase for it (ADR-0026's
+	// purchases ledger, purchasable_type='checklist_template').
+	ErrTemplateNotPurchased = errors.New("this premium checklist template has not been purchased")
 )

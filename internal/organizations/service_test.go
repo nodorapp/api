@@ -144,6 +144,15 @@ func (f *fakeRepository) FindSystemRoleID(ctx context.Context, scope, name strin
 	return id, nil
 }
 
+func (f *fakeRepository) FindOwnerUserID(ctx context.Context, organizationID string) (string, error) {
+	for _, m := range f.memberships {
+		if m.OrganizationID == organizationID && m.IsOwner {
+			return m.UserID, nil
+		}
+	}
+	return "", ErrOwnerNotFound
+}
+
 func (f *fakeRepository) CreateInvite(ctx context.Context, inv Invite) (Invite, error) {
 	inv.ID = f.nextID("invite")
 	inv.CreatedAt = time.Now()

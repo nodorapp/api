@@ -25,6 +25,7 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 	mux.Handle("GET /checklist-templates/{id}", requireAuth(http.HandlerFunc(h.getTemplate)))
 	mux.Handle("PATCH /checklist-templates/{id}", requireAuth(http.HandlerFunc(h.updateTemplate)))
 	mux.Handle("DELETE /checklist-templates/{id}", requireAuth(http.HandlerFunc(h.archiveTemplate)))
+	mux.Handle("PUT /checklist-templates/{id}/pricing", requireAuth(http.HandlerFunc(h.setTemplatePricing)))
 	mux.Handle("GET /organizations/{orgId}/checklist-templates", requireAuth(http.HandlerFunc(h.listTemplates)))
 
 	mux.Handle("POST /projects/{id}/checklists", requireAuth(http.HandlerFunc(h.createChecklist)))
@@ -124,6 +125,28 @@ func (h *Handlers) archiveTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type pricingRequest struct {
+	PriceCents            int    `json:"price_cents"`
+	StripePriceID         string `json:"stripe_price_id"`
+	StripeProductID       string `json:"stripe_product_id"`
+	CommercialDescription string `json:"commercial_description"`
+}
+
+func (h *Handlers) setTemplatePricing(w http.ResponseWriter, r *http.Request) {
+	var req pricingRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	t, err := h.service.SetTemplatePricing(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"),
+		req.PriceCents, req.StripePriceID, req.StripeProductID, req.CommercialDescription)
+	if err != nil {
+		writeChecklistsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toTemplateResponse(t, nil))
 }
 
 // --- checklists ---
@@ -254,6 +277,8 @@ func writeChecklistsError(w http.ResponseWriter, err error) {
 		errors.Is(err, checklists.ErrChecklistNotCurrent),
 		errors.Is(err, checklists.ErrChecklistFinished):
 		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, checklists.ErrTemplateNotPurchased):
+		http.Error(w, err.Error(), http.StatusPaymentRequired)
 	default:
 		http.Error(w, "operation failed", http.StatusInternalServerError)
 	}

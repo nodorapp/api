@@ -61,6 +61,12 @@ func (s *Service) IsOrgMember(ctx context.Context, userID, organizationID string
 	return true, nil
 }
 
+// FindOwnerUserID returns organizationID's owner — see
+// Repository.FindOwnerUserID.
+func (s *Service) FindOwnerUserID(ctx context.Context, organizationID string) (string, error) {
+	return s.repo.FindOwnerUserID(ctx, organizationID)
+}
+
 func (s *Service) UpdateOrganization(ctx context.Context, userID, organizationID, name, taxID string) (Organization, error) {
 	if err := s.requirePermission(ctx, userID, organizationID, "organization.update"); err != nil {
 		return Organization{}, err

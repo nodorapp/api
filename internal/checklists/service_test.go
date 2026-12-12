@@ -86,6 +86,20 @@ func (f *fakeRepository) ArchiveTemplate(ctx context.Context, templateID string)
 	return nil
 }
 
+func (f *fakeRepository) SetTemplatePricing(ctx context.Context, templateID string, priceCents int, stripePriceID, stripeProductID, commercialDescription string) (ChecklistTemplate, error) {
+	t, ok := f.templates[templateID]
+	if !ok {
+		return ChecklistTemplate{}, ErrTemplateNotFound
+	}
+	t.IsPremium = true
+	t.PriceCents = &priceCents
+	t.StripePriceID = stripePriceID
+	t.StripeProductID = stripeProductID
+	t.CommercialDescription = commercialDescription
+	f.templates[templateID] = t
+	return t, nil
+}
+
 func (f *fakeRepository) CreateChecklist(ctx context.Context, c Checklist) (Checklist, []ChecklistItem, error) {
 	f.checklists[c.ID] = c
 	var items []ChecklistItem
@@ -201,11 +215,20 @@ func (f fakePlatformAdmin) IsPlatformAdmin(ctx context.Context, userID string) (
 	return f.admins[userID], nil
 }
 
+type fakePurchases struct {
+	purchased map[string]bool
+}
+
+func (f fakePurchases) HasPurchased(ctx context.Context, organizationID, purchasableType, purchasableID string) (bool, error) {
+	return f.purchased[organizationID+"|"+purchasableType+"|"+purchasableID], nil
+}
+
 func newTestService(repo Repository, orgGranted, projectGranted map[string]bool, projectMembers, orgMembers map[string]bool, orgByProject map[string]string, admins map[string]bool) *Service {
 	return NewService(repo,
 		fakeOrgPerms{granted: orgGranted}, fakeProjectPerms{granted: projectGranted},
 		fakeProjectMembers{members: projectMembers}, fakeOrgMembers{members: orgMembers},
-		fakeProjectLookup{orgByProject: orgByProject}, fakePlatformAdmin{admins: admins})
+		fakeProjectLookup{orgByProject: orgByProject}, fakePlatformAdmin{admins: admins},
+		fakePurchases{})
 }
 
 func TestService_CreateTemplate_OrgScoped_RequiresManagePermission(t *testing.T) {
@@ -319,6 +342,37 @@ func TestService_CreateChecklist_RejectsTemplateNotVisibleToProject(t *testing.T
 	_, _, err = svc.CreateChecklist(context.Background(), "user-1", "project-1", tmpl.ID, "Site A")
 	if !errors.Is(err, ErrTemplateNotVisible) {
 		t.Fatalf("expected ErrTemplateNotVisible, got %v", err)
+	}
+}
+
+func TestService_CreateChecklist_PremiumMasterTemplateRequiresPurchase(t *testing.T) {
+	repo := newFakeRepository()
+
+	adminSvc := NewService(repo, fakeOrgPerms{}, fakeProjectPerms{}, fakeProjectMembers{}, fakeOrgMembers{},
+		fakeProjectLookup{}, fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePurchases{})
+	tmpl, _, err := adminSvc.CreateTemplate(context.Background(), "admin-1", nil, "Premium Master", "", []string{"a"})
+	if err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	if _, err := adminSvc.SetTemplatePricing(context.Background(), "admin-1", tmpl.ID, 9900, "price_123", "prod_123", "A premium template"); err != nil {
+		t.Fatalf("SetTemplatePricing: %v", err)
+	}
+
+	orgID := "org-1"
+	projectGranted := map[string]bool{"user-1|project-1|checklist.fill": true}
+	lookup := fakeProjectLookup{orgByProject: map[string]string{"project-1": orgID}}
+
+	noPurchaseSvc := NewService(repo, fakeOrgPerms{}, fakeProjectPerms{granted: projectGranted}, fakeProjectMembers{},
+		fakeOrgMembers{}, lookup, fakePlatformAdmin{}, fakePurchases{})
+	if _, _, err := noPurchaseSvc.CreateChecklist(context.Background(), "user-1", "project-1", tmpl.ID, "Site A"); !errors.Is(err, ErrTemplateNotPurchased) {
+		t.Fatalf("expected ErrTemplateNotPurchased, got %v", err)
+	}
+
+	purchased := fakePurchases{purchased: map[string]bool{orgID + "|checklist_template|" + tmpl.ID: true}}
+	purchasedSvc := NewService(repo, fakeOrgPerms{}, fakeProjectPerms{granted: projectGranted}, fakeProjectMembers{},
+		fakeOrgMembers{}, lookup, fakePlatformAdmin{}, purchased)
+	if _, _, err := purchasedSvc.CreateChecklist(context.Background(), "user-1", "project-1", tmpl.ID, "Site A"); err != nil {
+		t.Fatalf("CreateChecklist after purchase: %v", err)
 	}
 }
 

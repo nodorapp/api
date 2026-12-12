@@ -16,6 +16,7 @@ type Config struct {
 
 	StripeSecretKey     string
 	StripeWebhookSecret string
+	APIBaseURL          string
 
 	SpacesKey    string
 	SpacesSecret string
@@ -37,6 +38,7 @@ func Load() (Config, error) {
 		AuthJWTSecret:       os.Getenv("AUTH_JWT_SECRET"),
 		StripeSecretKey:     os.Getenv("STRIPE_SECRET_KEY"),
 		StripeWebhookSecret: os.Getenv("STRIPE_WEBHOOK_SECRET"),
+		APIBaseURL:          os.Getenv("API_BASE_URL"),
 		SpacesKey:           os.Getenv("SPACES_KEY"),
 		SpacesSecret:        os.Getenv("SPACES_SECRET"),
 		SpacesBucket:        os.Getenv("SPACES_BUCKET"),

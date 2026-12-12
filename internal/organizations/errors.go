@@ -9,6 +9,7 @@ var (
 	ErrUserNotFound         = errors.New("user not found")
 	ErrMemberNotFound       = errors.New("member not found")
 	ErrSystemRoleNotFound   = errors.New("system role not found")
+	ErrOwnerNotFound        = errors.New("organization has no owner")
 
 	// ErrCannotRemoveOwner protects ADR-0025's invariant that an owner
 	// role always carries full control — removing the sole owner would

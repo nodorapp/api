@@ -40,6 +40,12 @@ type PlatformAdminChecker interface {
 	IsPlatformAdmin(ctx context.Context, userID string) (bool, error)
 }
 
+// PurchaseChecker gates instantiating a premium master template on
+// ADR-0026's purchases ledger. Implemented by billing.Service.
+type PurchaseChecker interface {
+	HasPurchased(ctx context.Context, organizationID, purchasableType, purchasableID string) (bool, error)
+}
+
 // Repository persists checklist templates, their items, checklists, and
 // their items. Implemented by internal/checklists/postgres.
 type Repository interface {
@@ -55,6 +61,7 @@ type Repository interface {
 	// version's is_current off, all in one transaction.
 	CreateTemplateVersion(ctx context.Context, previous ChecklistTemplate, next ChecklistTemplate, items []ChecklistTemplateItem) (ChecklistTemplate, []ChecklistTemplateItem, error)
 	ArchiveTemplate(ctx context.Context, templateID string) error
+	SetTemplatePricing(ctx context.Context, templateID string, priceCents int, stripePriceID, stripeProductID, commercialDescription string) (ChecklistTemplate, error)
 
 	// CreateChecklist inserts the checklist and, in the same transaction,
 	// copies the template's current items into fresh checklist_items

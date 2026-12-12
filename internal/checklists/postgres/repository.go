@@ -190,6 +190,25 @@ func (r *Repository) ArchiveTemplate(ctx context.Context, templateID string) err
 	return nil
 }
 
+func (r *Repository) SetTemplatePricing(ctx context.Context, templateID string, priceCents int, stripePriceID, stripeProductID, commercialDescription string) (checklists.ChecklistTemplate, error) {
+	row := r.pool.QueryRow(ctx, `
+		UPDATE checklist_templates SET
+			is_premium = true, price_cents = $2,
+			stripe_price_id = nullif($3, ''), stripe_product_id = nullif($4, ''),
+			commercial_description = nullif($5, '')
+		WHERE id = $1
+		RETURNING `+templateColumns+`
+	`, templateID, priceCents, stripePriceID, stripeProductID, commercialDescription)
+	t, err := scanTemplate(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return checklists.ChecklistTemplate{}, checklists.ErrTemplateNotFound
+	}
+	if err != nil {
+		return checklists.ChecklistTemplate{}, fmt.Errorf("setting template pricing: %w", err)
+	}
+	return t, nil
+}
+
 const checklistColumns = `
 	id::text, project_id::text, checklist_template_id::text, root_uuid::text, parent_id::text,
 	version, is_current, coalesce(location, ''), is_finished, is_archived, created_by::text, created_at

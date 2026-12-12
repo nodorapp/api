@@ -255,6 +255,24 @@ func (r *Repository) FindSystemRoleID(ctx context.Context, scope, name string) (
 	return id, nil
 }
 
+func (r *Repository) FindOwnerUserID(ctx context.Context, organizationID string) (string, error) {
+	var userID string
+	err := r.pool.QueryRow(ctx, `
+		SELECT om.user_id::text
+		FROM org_memberships om
+		JOIN roles ro ON ro.id = om.role_id
+		WHERE om.organization_id = $1::uuid AND ro.is_owner = true
+		LIMIT 1
+	`, organizationID).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", organizations.ErrOwnerNotFound
+		}
+		return "", fmt.Errorf("finding organization owner: %w", err)
+	}
+	return userID, nil
+}
+
 func (r *Repository) CreateInvite(ctx context.Context, inv organizations.Invite) (organizations.Invite, error) {
 	scopesJSON, err := json.Marshal(toJSONScopes(inv.ProjectScopes))
 	if err != nil {

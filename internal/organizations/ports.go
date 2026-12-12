@@ -32,6 +32,14 @@ type Repository interface {
 	// migration), so callers don't hardcode a role UUID.
 	FindSystemRoleID(ctx context.Context, scope, name string) (string, error)
 
+	// FindOwnerUserID returns the id of organizationID's owner (the
+	// member whose role has is_owner=true) — an internal lookup with no
+	// membership check of its own, used by system-driven flows with no
+	// acting end-user to check a permission against (e.g. billing's
+	// Stripe webhook handler attributing a recurring subscription
+	// charge to someone).
+	FindOwnerUserID(ctx context.Context, organizationID string) (string, error)
+
 	CreateInvite(ctx context.Context, inv Invite) (Invite, error)
 	FindInviteByToken(ctx context.Context, token string) (Invite, error)
 	ListPendingInvites(ctx context.Context, organizationID string) ([]Invite, error)

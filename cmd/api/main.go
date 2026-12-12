@@ -17,6 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/nodorapp/api/internal/billing"
+	billinghttp "github.com/nodorapp/api/internal/billing/http"
+	billingpg "github.com/nodorapp/api/internal/billing/postgres"
+	"github.com/nodorapp/api/internal/billing/stripeclient"
 	"github.com/nodorapp/api/internal/checklists"
 	checklistshttp "github.com/nodorapp/api/internal/checklists/http"
 	checklistspg "github.com/nodorapp/api/internal/checklists/postgres"
@@ -88,7 +92,10 @@ func main() {
 	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
 	observationsService := observations.NewService(observationspg.NewRepository(pool), projectsService, rbacService, spacesClient)
 
-	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService)
+	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
+	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, stripeClient, stripeClient, cfg.APIBaseURL)
+
+	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService, billingService)
 	minutesService := minutes.NewService(minutespg.NewRepository(pool), rbacService, projectsService)
 
 	mux := http.NewServeMux()
@@ -100,6 +107,7 @@ func main() {
 	observationshttp.NewHandlers(observationsService).Register(mux, auth.RequireAuth(accessTokens))
 	checklistshttp.NewHandlers(checklistsService).Register(mux, auth.RequireAuth(accessTokens))
 	minuteshttp.NewHandlers(minutesService).Register(mux, auth.RequireAuth(accessTokens))
+	billinghttp.NewHandlers(billingService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 

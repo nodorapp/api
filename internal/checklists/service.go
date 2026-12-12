@@ -27,13 +27,14 @@ type Service struct {
 	orgMembers     OrgMembershipChecker
 	projectLookup  ProjectLookup
 	platformAdmin  PlatformAdminChecker
+	purchases      PurchaseChecker
 }
 
-func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, projectMembers ProjectMembershipChecker, orgMembers OrgMembershipChecker, projectLookup ProjectLookup, platformAdmin PlatformAdminChecker) *Service {
+func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, projectMembers ProjectMembershipChecker, orgMembers OrgMembershipChecker, projectLookup ProjectLookup, platformAdmin PlatformAdminChecker, purchases PurchaseChecker) *Service {
 	return &Service{
 		repo: repo, orgPerms: orgPerms, projectPerms: projectPerms,
 		projectMembers: projectMembers, orgMembers: orgMembers,
-		projectLookup: projectLookup, platformAdmin: platformAdmin,
+		projectLookup: projectLookup, platformAdmin: platformAdmin, purchases: purchases,
 	}
 }
 
@@ -125,6 +126,21 @@ func (s *Service) ArchiveTemplate(ctx context.Context, userID, templateID string
 	return s.repo.ArchiveTemplate(ctx, templateID)
 }
 
+// SetTemplatePricing marks templateID premium with its Stripe price,
+// so ADR-0026's purchases ledger can gate CreateChecklist. Pricing is
+// mutable metadata, not content, so unlike UpdateTemplate this doesn't
+// create a new version (ADR-0027 versions content, not price).
+func (s *Service) SetTemplatePricing(ctx context.Context, userID, templateID string, priceCents int, stripePriceID, stripeProductID, commercialDescription string) (ChecklistTemplate, error) {
+	template, err := s.repo.FindTemplateByID(ctx, templateID)
+	if err != nil {
+		return ChecklistTemplate{}, err
+	}
+	if err := s.requireTemplateManage(ctx, userID, template.OrganizationID); err != nil {
+		return ChecklistTemplate{}, err
+	}
+	return s.repo.SetTemplatePricing(ctx, templateID, priceCents, stripePriceID, stripeProductID, commercialDescription)
+}
+
 // CreateChecklist instantiates templateID's current version against
 // projectID. ChecklistTemplateID is fixed from here on: later edits to
 // the template never retroactively change this checklist (ADR-0011,
@@ -141,13 +157,21 @@ func (s *Service) CreateChecklist(ctx context.Context, userID, projectID, templa
 	if !template.IsCurrent || template.IsArchived {
 		return Checklist{}, nil, ErrTemplateNotCurrent
 	}
+	projectOrgID, err := s.projectLookup.FindProjectOrganizationID(ctx, projectID)
+	if err != nil {
+		return Checklist{}, nil, fmt.Errorf("finding project's organization: %w", err)
+	}
 	if !template.IsMaster {
-		projectOrgID, err := s.projectLookup.FindProjectOrganizationID(ctx, projectID)
-		if err != nil {
-			return Checklist{}, nil, fmt.Errorf("finding project's organization: %w", err)
-		}
 		if template.OrganizationID == nil || *template.OrganizationID != projectOrgID {
 			return Checklist{}, nil, ErrTemplateNotVisible
+		}
+	} else if template.IsPremium {
+		purchased, err := s.purchases.HasPurchased(ctx, projectOrgID, "checklist_template", templateID)
+		if err != nil {
+			return Checklist{}, nil, fmt.Errorf("checking checklist template purchase: %w", err)
+		}
+		if !purchased {
+			return Checklist{}, nil, ErrTemplateNotPurchased
 		}
 	}
 
