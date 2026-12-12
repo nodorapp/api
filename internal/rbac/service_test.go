@@ -194,3 +194,63 @@ func TestService_DeleteCustomRole_RejectsSystemRole(t *testing.T) {
 		t.Fatalf("DeleteCustomRole error = %v, want ErrSystemRoleImmutable", err)
 	}
 }
+
+func TestService_RoleWithinCeiling_SubsetIsWithin(t *testing.T) {
+	repo := newFakeRepository()
+	repo.roles["ceiling"] = Role{ID: "ceiling", Scope: ScopeProject, Name: "Inspector", PermissionKeys: []string{"checklist.fill", "observation.create"}}
+	repo.roles["candidate"] = Role{ID: "candidate", Scope: ScopeProject, Name: "Observer", PermissionKeys: []string{"checklist.fill"}}
+	svc := NewService(repo)
+
+	within, err := svc.RoleWithinCeiling(context.Background(), "candidate", "ceiling")
+	if err != nil {
+		t.Fatalf("RoleWithinCeiling: %v", err)
+	}
+	if !within {
+		t.Error("a role whose permissions are a subset of the ceiling's should be within it")
+	}
+}
+
+func TestService_RoleWithinCeiling_ExceedingIsRejected(t *testing.T) {
+	repo := newFakeRepository()
+	repo.roles["ceiling"] = Role{ID: "ceiling", Scope: ScopeProject, Name: "Observer", PermissionKeys: []string{"checklist.fill"}}
+	repo.roles["candidate"] = Role{ID: "candidate", Scope: ScopeProject, Name: "Manager", PermissionKeys: []string{"checklist.fill", "observation.create", "observation.delete"}}
+	svc := NewService(repo)
+
+	within, err := svc.RoleWithinCeiling(context.Background(), "candidate", "ceiling")
+	if err != nil {
+		t.Fatalf("RoleWithinCeiling: %v", err)
+	}
+	if within {
+		t.Error("a role with permissions beyond the ceiling's should not be within it")
+	}
+}
+
+func TestService_RoleWithinCeiling_OwnerCeilingCoversEverything(t *testing.T) {
+	repo := newFakeRepository()
+	repo.roles["ceiling"] = Role{ID: "ceiling", Scope: ScopeProject, Name: "Owner", IsOwner: true}
+	repo.roles["candidate"] = Role{ID: "candidate", Scope: ScopeProject, Name: "Manager", PermissionKeys: []string{"checklist.fill", "observation.create", "observation.delete"}}
+	svc := NewService(repo)
+
+	within, err := svc.RoleWithinCeiling(context.Background(), "candidate", "ceiling")
+	if err != nil {
+		t.Fatalf("RoleWithinCeiling: %v", err)
+	}
+	if !within {
+		t.Error("an owner ceiling should cover any candidate role")
+	}
+}
+
+func TestService_RoleWithinCeiling_OwnerCandidateExceedsNonOwnerCeiling(t *testing.T) {
+	repo := newFakeRepository()
+	repo.roles["ceiling"] = Role{ID: "ceiling", Scope: ScopeProject, Name: "Observer", PermissionKeys: []string{"checklist.fill"}}
+	repo.roles["candidate"] = Role{ID: "candidate", Scope: ScopeProject, Name: "Owner", IsOwner: true}
+	svc := NewService(repo)
+
+	within, err := svc.RoleWithinCeiling(context.Background(), "candidate", "ceiling")
+	if err != nil {
+		t.Fatalf("RoleWithinCeiling: %v", err)
+	}
+	if within {
+		t.Error("an owner candidate should exceed a non-owner ceiling")
+	}
+}

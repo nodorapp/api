@@ -1,1 +1,216 @@
 package projects
+
+import (
+	"context"
+	"fmt"
+)
+
+// Service is the projects module's domain core (ADR-0016): project CRUD,
+// progress snapshots, linking external organizations, and project
+// memberships — including ADR-0030's ceiling check. It depends only on
+// Repository and the permission-checking ports, never on a concrete
+// adapter.
+type Service struct {
+	repo         Repository
+	orgPerms     OrgPermissionChecker
+	projectPerms ProjectPermissionChecker
+	ceilings     CeilingChecker
+}
+
+func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker) *Service {
+	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings}
+}
+
+// CreateProject requires 'project.create' in organizationID (ADR-0025:
+// that permission is organization-scoped, since the project doesn't exist
+// yet to scope a check to). The creator is automatically given the
+// project-scope "manager" system role on the new project — the same
+// pattern organizations.Service uses for a new organization's owner —
+// so a project is never created with zero members able to act on it.
+func (s *Service) CreateProject(ctx context.Context, userID, organizationID string, p Project) (Project, error) {
+	if err := s.requireOrgPermission(ctx, userID, organizationID, "project.create"); err != nil {
+		return Project{}, err
+	}
+	p.OrganizationID = organizationID
+	p.CreatedBy = userID
+	return s.repo.CreateProject(ctx, p)
+}
+
+func (s *Service) GetProject(ctx context.Context, userID, projectID string) (Project, error) {
+	if _, err := s.repo.FindMembership(ctx, projectID, userID); err != nil {
+		return Project{}, err
+	}
+	return s.repo.FindProjectByID(ctx, projectID)
+}
+
+func (s *Service) ListProjects(ctx context.Context, organizationID string) ([]Project, error) {
+	return s.repo.ListProjectsByOrganization(ctx, organizationID)
+}
+
+func (s *Service) UpdateProject(ctx context.Context, userID, projectID string, p Project) (Project, error) {
+	if err := s.requireProjectPermission(ctx, userID, projectID, "project.update"); err != nil {
+		return Project{}, err
+	}
+	return s.repo.UpdateProject(ctx, projectID, p)
+}
+
+func (s *Service) DeleteProject(ctx context.Context, userID, projectID string) error {
+	if err := s.requireProjectPermission(ctx, userID, projectID, "project.delete"); err != nil {
+		return err
+	}
+	return s.repo.SoftDeleteProject(ctx, projectID)
+}
+
+// AddProgressSnapshot requires 'project.update': recording progress is an
+// edit to the project's own state, the same gate PATCHing it uses.
+func (s *Service) AddProgressSnapshot(ctx context.Context, userID string, snapshot ProgressSnapshot) (ProgressSnapshot, error) {
+	if err := s.requireProjectPermission(ctx, userID, snapshot.ProjectID, "project.update"); err != nil {
+		return ProgressSnapshot{}, err
+	}
+	return s.repo.AddProgressSnapshot(ctx, snapshot)
+}
+
+func (s *Service) ListProgressSnapshots(ctx context.Context, userID, projectID string) ([]ProgressSnapshot, error) {
+	if _, err := s.repo.FindMembership(ctx, projectID, userID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListProgressSnapshots(ctx, projectID)
+}
+
+// LinkOrganization links an external organization to a project with a
+// ceiling role (ADR-0025, ADR-0030). Requires 'project.manage_team'.
+func (s *Service) LinkOrganization(ctx context.Context, userID, projectID, organizationID, organizationType, ceilingRoleID string) (OrganizationLink, error) {
+	if err := s.requireProjectPermission(ctx, userID, projectID, "project.manage_team"); err != nil {
+		return OrganizationLink{}, err
+	}
+
+	project, err := s.repo.FindProjectByID(ctx, projectID)
+	if err != nil {
+		return OrganizationLink{}, err
+	}
+	if organizationID == project.OrganizationID {
+		return OrganizationLink{}, ErrCannotLinkOwningOrganization
+	}
+
+	return s.repo.LinkOrganization(ctx, OrganizationLink{
+		ProjectID:        projectID,
+		OrganizationID:   organizationID,
+		OrganizationType: organizationType,
+		CeilingRoleID:    ceilingRoleID,
+		AssignedBy:       userID,
+	})
+}
+
+func (s *Service) ListOrganizationLinks(ctx context.Context, userID, projectID string) ([]OrganizationLink, error) {
+	if _, err := s.repo.FindMembership(ctx, projectID, userID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListOrganizationLinks(ctx, projectID)
+}
+
+func (s *Service) UnlinkOrganization(ctx context.Context, userID, projectID, linkID string) error {
+	if err := s.requireProjectPermission(ctx, userID, projectID, "project.manage_team"); err != nil {
+		return err
+	}
+	return s.repo.DeactivateOrganizationLink(ctx, linkID)
+}
+
+func (s *Service) ListMemberships(ctx context.Context, userID, projectID string) ([]Membership, error) {
+	if _, err := s.repo.FindMembership(ctx, projectID, userID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListMemberships(ctx, projectID)
+}
+
+// AddMembership adds targetUserID to the project with roleID, joining
+// through organizationID. If organizationID is the project's own owning
+// organization, the member joins directly with no ceiling. Otherwise
+// organizationID must have an active OrganizationLink to the project, and
+// roleID must stay within that link's ceiling role (ADR-0030).
+func (s *Service) AddMembership(ctx context.Context, actingUserID, projectID, targetUserID, organizationID, roleID string) (Membership, error) {
+	if err := s.requireProjectPermission(ctx, actingUserID, projectID, "project.manage_team"); err != nil {
+		return Membership{}, err
+	}
+
+	m := Membership{ProjectID: projectID, UserID: targetUserID, OrganizationID: organizationID, RoleID: roleID}
+
+	project, err := s.repo.FindProjectByID(ctx, projectID)
+	if err != nil {
+		return Membership{}, err
+	}
+
+	if organizationID != project.OrganizationID {
+		link, err := s.repo.FindOrganizationLink(ctx, projectID, organizationID)
+		if err != nil {
+			return Membership{}, err
+		}
+		within, err := s.ceilings.RoleWithinCeiling(ctx, roleID, link.CeilingRoleID)
+		if err != nil {
+			return Membership{}, fmt.Errorf("checking ceiling: %w", err)
+		}
+		if !within {
+			return Membership{}, ErrRoleExceedsCeiling
+		}
+		m.OrganizationLinkID = link.ID
+	}
+
+	return s.repo.AddMembership(ctx, m)
+}
+
+// UpdateMembershipRole re-checks the ceiling the same way AddMembership
+// does, if the membership is through a linked organization.
+func (s *Service) UpdateMembershipRole(ctx context.Context, actingUserID, projectID, targetUserID, roleID string) error {
+	if err := s.requireProjectPermission(ctx, actingUserID, projectID, "project.manage_team"); err != nil {
+		return err
+	}
+
+	membership, err := s.repo.FindMembership(ctx, projectID, targetUserID)
+	if err != nil {
+		return err
+	}
+
+	if membership.OrganizationLinkID != "" {
+		link, err := s.repo.FindOrganizationLinkByID(ctx, membership.OrganizationLinkID)
+		if err != nil {
+			return err
+		}
+		within, err := s.ceilings.RoleWithinCeiling(ctx, roleID, link.CeilingRoleID)
+		if err != nil {
+			return fmt.Errorf("checking ceiling: %w", err)
+		}
+		if !within {
+			return ErrRoleExceedsCeiling
+		}
+	}
+
+	return s.repo.UpdateMembershipRole(ctx, projectID, targetUserID, roleID)
+}
+
+func (s *Service) RemoveMembership(ctx context.Context, actingUserID, projectID, targetUserID string) error {
+	if err := s.requireProjectPermission(ctx, actingUserID, projectID, "project.manage_team"); err != nil {
+		return err
+	}
+	return s.repo.DeactivateMembership(ctx, projectID, targetUserID, actingUserID)
+}
+
+func (s *Service) requireOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) error {
+	allowed, err := s.orgPerms.CheckOrgPermission(ctx, userID, organizationID, permissionKey)
+	if err != nil {
+		return fmt.Errorf("checking permission: %w", err)
+	}
+	if !allowed {
+		return ErrPermissionDenied
+	}
+	return nil
+}
+
+func (s *Service) requireProjectPermission(ctx context.Context, userID, projectID, permissionKey string) error {
+	allowed, err := s.projectPerms.CheckProjectPermission(ctx, userID, projectID, permissionKey)
+	if err != nil {
+		return fmt.Errorf("checking permission: %w", err)
+	}
+	if !allowed {
+		return ErrPermissionDenied
+	}
+	return nil
+}

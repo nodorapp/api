@@ -1,1 +1,49 @@
 package projects
+
+import "context"
+
+// OrgPermissionChecker is used only for project.create, which the catalog
+// scopes to the organization (ADR-0025: creating a project is something
+// an organization does, not something scoped to a project that doesn't
+// exist yet). Implemented by rbac.Service.
+type OrgPermissionChecker interface {
+	CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error)
+}
+
+// ProjectPermissionChecker is the authorization entry point for every
+// other mutating action in this module. Implemented by rbac.Service.
+type ProjectPermissionChecker interface {
+	CheckProjectPermission(ctx context.Context, userID, projectID, permissionKey string) (bool, error)
+}
+
+// CeilingChecker reports whether candidateRoleID's permissions are a
+// subset of (or equal to) ceilingRoleID's (ADR-0030). Implemented by
+// rbac.Service.RoleWithinCeiling.
+type CeilingChecker interface {
+	RoleWithinCeiling(ctx context.Context, candidateRoleID, ceilingRoleID string) (bool, error)
+}
+
+// Repository persists projects, progress snapshots, organization links,
+// and project memberships. Implemented by internal/projects/postgres.
+type Repository interface {
+	CreateProject(ctx context.Context, p Project) (Project, error)
+	FindProjectByID(ctx context.Context, projectID string) (Project, error)
+	UpdateProject(ctx context.Context, projectID string, p Project) (Project, error)
+	SoftDeleteProject(ctx context.Context, projectID string) error
+	ListProjectsByOrganization(ctx context.Context, organizationID string) ([]Project, error)
+
+	AddProgressSnapshot(ctx context.Context, s ProgressSnapshot) (ProgressSnapshot, error)
+	ListProgressSnapshots(ctx context.Context, projectID string) ([]ProgressSnapshot, error)
+
+	LinkOrganization(ctx context.Context, link OrganizationLink) (OrganizationLink, error)
+	FindOrganizationLink(ctx context.Context, projectID, organizationID string) (OrganizationLink, error)
+	FindOrganizationLinkByID(ctx context.Context, linkID string) (OrganizationLink, error)
+	ListOrganizationLinks(ctx context.Context, projectID string) ([]OrganizationLink, error)
+	DeactivateOrganizationLink(ctx context.Context, linkID string) error
+
+	AddMembership(ctx context.Context, m Membership) (Membership, error)
+	FindMembership(ctx context.Context, projectID, userID string) (Membership, error)
+	ListMemberships(ctx context.Context, projectID string) ([]Membership, error)
+	UpdateMembershipRole(ctx context.Context, projectID, userID, roleID string) error
+	DeactivateMembership(ctx context.Context, projectID, userID, disabledBy string) error
+}

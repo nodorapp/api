@@ -98,6 +98,42 @@ func (s *Service) DeleteCustomRole(ctx context.Context, organizationID, roleID s
 	return s.repo.DeleteCustomRole(ctx, roleID)
 }
 
+// RoleWithinCeiling reports whether candidateRoleID's permissions are a
+// subset of (or equal to) ceilingRoleID's — ADR-0030's rule for bounding a
+// linked organization's members' project roles by their organization's
+// ceiling role. An IsOwner ceiling covers everything; an IsOwner candidate
+// (not possible for a custom role; only a seeded system role can have
+// IsOwner true, and today only an organization-scope one does) covers more
+// than any non-owner ceiling and so never fits within one.
+func (s *Service) RoleWithinCeiling(ctx context.Context, candidateRoleID, ceilingRoleID string) (bool, error) {
+	ceiling, err := s.repo.FindRoleByID(ctx, ceilingRoleID)
+	if err != nil {
+		return false, fmt.Errorf("finding ceiling role: %w", err)
+	}
+	if ceiling.IsOwner {
+		return true, nil
+	}
+
+	candidate, err := s.repo.FindRoleByID(ctx, candidateRoleID)
+	if err != nil {
+		return false, fmt.Errorf("finding candidate role: %w", err)
+	}
+	if candidate.IsOwner {
+		return false, nil
+	}
+
+	ceilingPermissions := make(map[string]bool, len(ceiling.PermissionKeys))
+	for _, key := range ceiling.PermissionKeys {
+		ceilingPermissions[key] = true
+	}
+	for _, key := range candidate.PermissionKeys {
+		if !ceilingPermissions[key] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // validatePermissionKeys rejects unknown keys and keys from the wrong
 // scope, instead of letting a typo silently create a role with fewer
 // permissions than intended.

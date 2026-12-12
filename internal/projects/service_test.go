@@ -1,0 +1,396 @@
+package projects
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+)
+
+// fakeRepository is an in-memory Repository used to test Service's
+// orchestration logic without a real Postgres instance (ADR-0016).
+type fakeRepository struct {
+	projects    map[string]Project
+	memberships map[string]Membership // "projectID|userID" -> membership
+	links       map[string]OrganizationLink
+	nextSeq     int
+}
+
+func newFakeRepository() *fakeRepository {
+	return &fakeRepository{
+		projects:    map[string]Project{},
+		memberships: map[string]Membership{},
+		links:       map[string]OrganizationLink{},
+	}
+}
+
+func (f *fakeRepository) nextID(prefix string) string {
+	f.nextSeq++
+	return fmt.Sprintf("%s-%d", prefix, f.nextSeq)
+}
+
+func (f *fakeRepository) CreateProject(ctx context.Context, p Project) (Project, error) {
+	p.ID = f.nextID("project")
+	f.projects[p.ID] = p
+	f.memberships[p.ID+"|"+p.CreatedBy] = Membership{
+		ID: f.nextID("mem"), ProjectID: p.ID, UserID: p.CreatedBy,
+		OrganizationID: p.OrganizationID, RoleID: "role-manager", RoleName: "manager", IsActive: true,
+	}
+	return p, nil
+}
+
+func (f *fakeRepository) FindProjectByID(ctx context.Context, projectID string) (Project, error) {
+	p, ok := f.projects[projectID]
+	if !ok {
+		return Project{}, ErrProjectNotFound
+	}
+	return p, nil
+}
+
+func (f *fakeRepository) UpdateProject(ctx context.Context, projectID string, p Project) (Project, error) {
+	existing, ok := f.projects[projectID]
+	if !ok {
+		return Project{}, ErrProjectNotFound
+	}
+	p.ID = existing.ID
+	p.OrganizationID = existing.OrganizationID
+	f.projects[projectID] = p
+	return p, nil
+}
+
+func (f *fakeRepository) SoftDeleteProject(ctx context.Context, projectID string) error {
+	if _, ok := f.projects[projectID]; !ok {
+		return ErrProjectNotFound
+	}
+	delete(f.projects, projectID)
+	return nil
+}
+
+func (f *fakeRepository) ListProjectsByOrganization(ctx context.Context, organizationID string) ([]Project, error) {
+	var out []Project
+	for _, p := range f.projects {
+		if p.OrganizationID == organizationID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) AddProgressSnapshot(ctx context.Context, s ProgressSnapshot) (ProgressSnapshot, error) {
+	s.ID = f.nextID("snapshot")
+	return s, nil
+}
+
+func (f *fakeRepository) ListProgressSnapshots(ctx context.Context, projectID string) ([]ProgressSnapshot, error) {
+	return nil, nil
+}
+
+func (f *fakeRepository) LinkOrganization(ctx context.Context, link OrganizationLink) (OrganizationLink, error) {
+	link.ID = f.nextID("link")
+	link.IsActive = true
+	f.links[link.ID] = link
+	return link, nil
+}
+
+func (f *fakeRepository) FindOrganizationLink(ctx context.Context, projectID, organizationID string) (OrganizationLink, error) {
+	for _, l := range f.links {
+		if l.ProjectID == projectID && l.OrganizationID == organizationID && l.IsActive {
+			return l, nil
+		}
+	}
+	return OrganizationLink{}, ErrOrganizationLinkNotFound
+}
+
+func (f *fakeRepository) FindOrganizationLinkByID(ctx context.Context, linkID string) (OrganizationLink, error) {
+	l, ok := f.links[linkID]
+	if !ok {
+		return OrganizationLink{}, ErrOrganizationLinkNotFound
+	}
+	return l, nil
+}
+
+func (f *fakeRepository) ListOrganizationLinks(ctx context.Context, projectID string) ([]OrganizationLink, error) {
+	var out []OrganizationLink
+	for _, l := range f.links {
+		if l.ProjectID == projectID {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) DeactivateOrganizationLink(ctx context.Context, linkID string) error {
+	l, ok := f.links[linkID]
+	if !ok {
+		return ErrOrganizationLinkNotFound
+	}
+	l.IsActive = false
+	f.links[linkID] = l
+	return nil
+}
+
+func (f *fakeRepository) AddMembership(ctx context.Context, m Membership) (Membership, error) {
+	key := m.ProjectID + "|" + m.UserID
+	if _, exists := f.memberships[key]; exists {
+		return Membership{}, ErrAlreadyMember
+	}
+	m.ID = f.nextID("mem")
+	m.IsActive = true
+	f.memberships[key] = m
+	return m, nil
+}
+
+func (f *fakeRepository) FindMembership(ctx context.Context, projectID, userID string) (Membership, error) {
+	m, ok := f.memberships[projectID+"|"+userID]
+	if !ok || !m.IsActive {
+		return Membership{}, ErrNotAMember
+	}
+	return m, nil
+}
+
+func (f *fakeRepository) ListMemberships(ctx context.Context, projectID string) ([]Membership, error) {
+	var out []Membership
+	for _, m := range f.memberships {
+		if m.ProjectID == projectID {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) UpdateMembershipRole(ctx context.Context, projectID, userID, roleID string) error {
+	key := projectID + "|" + userID
+	m, ok := f.memberships[key]
+	if !ok {
+		return ErrMembershipNotFound
+	}
+	m.RoleID = roleID
+	f.memberships[key] = m
+	return nil
+}
+
+func (f *fakeRepository) DeactivateMembership(ctx context.Context, projectID, userID, disabledBy string) error {
+	key := projectID + "|" + userID
+	m, ok := f.memberships[key]
+	if !ok {
+		return ErrMembershipNotFound
+	}
+	m.IsActive = false
+	f.memberships[key] = m
+	return nil
+}
+
+// fakeOrgPermissionChecker and fakeProjectPermissionChecker grant exactly
+// what's listed, regardless of who asks — Service's own orchestration is
+// what these tests exercise, not rbac's own permission evaluation
+// (covered by rbac/service_test.go).
+type fakeOrgPermissionChecker struct {
+	granted map[string]bool // "userID|orgID|key"
+}
+
+func (f fakeOrgPermissionChecker) CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error) {
+	return f.granted[userID+"|"+organizationID+"|"+permissionKey], nil
+}
+
+type fakeProjectPermissionChecker struct {
+	granted map[string]bool // "userID|projectID|key"
+}
+
+func (f fakeProjectPermissionChecker) CheckProjectPermission(ctx context.Context, userID, projectID, permissionKey string) (bool, error) {
+	return f.granted[userID+"|"+projectID+"|"+permissionKey], nil
+}
+
+// fakeCeilingChecker: roleA is "within" roleB if roleB is in withinOf[roleA].
+type fakeCeilingChecker struct {
+	withinOf map[string]map[string]bool
+}
+
+func (f fakeCeilingChecker) RoleWithinCeiling(ctx context.Context, candidateRoleID, ceilingRoleID string) (bool, error) {
+	return f.withinOf[candidateRoleID][ceilingRoleID], nil
+}
+
+func newTestService(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool) *Service {
+	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within})
+}
+
+func TestService_CreateProject_RequiresOrgPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{}, nil, nil)
+
+	_, err := svc.CreateProject(context.Background(), "user-1", "org-1", Project{Name: "Tower"})
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("CreateProject error = %v, want ErrPermissionDenied", err)
+	}
+}
+
+func TestService_CreateProject_CreatorBecomesManager(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"user-1|org-1|project.create": true}, nil, nil)
+
+	p, err := svc.CreateProject(context.Background(), "user-1", "org-1", Project{Name: "Tower"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	m, err := repo.FindMembership(context.Background(), p.ID, "user-1")
+	if err != nil {
+		t.Fatalf("expected the creator to have a membership: %v", err)
+	}
+	if m.RoleName != "manager" {
+		t.Errorf("creator role = %s, want manager", m.RoleName)
+	}
+}
+
+func TestService_AddMembership_OwningOrgNeedsNoCeilingCheck(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+
+	p, err := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	m, err := svc.AddMembership(context.Background(), "creator", p.ID, "user-2", "org-1", "role-collaborator")
+	if err != nil {
+		t.Fatalf("AddMembership: %v", err)
+	}
+	if m.OrganizationLinkID != "" {
+		t.Errorf("a member joining through the owning organization should have no OrganizationLinkID, got %q", m.OrganizationLinkID)
+	}
+}
+
+func TestService_AddMembership_ExternalOrgRequiresActiveLink(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	_, err := svc.AddMembership(context.Background(), "creator", p.ID, "user-2", "org-2", "role-inspector")
+	if !errors.Is(err, ErrOrganizationLinkNotFound) {
+		t.Fatalf("AddMembership error = %v, want ErrOrganizationLinkNotFound", err)
+	}
+}
+
+func TestService_AddMembership_RejectsRoleExceedingCeiling(t *testing.T) {
+	repo := newFakeRepository()
+	within := map[string]map[string]bool{
+		"role-manager": {"role-observer-ceiling": false},
+	}
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, within)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	if _, err := repo.LinkOrganization(context.Background(), OrganizationLink{
+		ProjectID: p.ID, OrganizationID: "org-2", CeilingRoleID: "role-observer-ceiling",
+	}); err != nil {
+		t.Fatalf("seeding link: %v", err)
+	}
+
+	_, err := svc.AddMembership(context.Background(), "creator", p.ID, "user-2", "org-2", "role-manager")
+	if !errors.Is(err, ErrRoleExceedsCeiling) {
+		t.Fatalf("AddMembership error = %v, want ErrRoleExceedsCeiling", err)
+	}
+}
+
+func TestService_AddMembership_AcceptsRoleWithinCeiling(t *testing.T) {
+	repo := newFakeRepository()
+	within := map[string]map[string]bool{
+		"role-observer": {"role-inspector-ceiling": true},
+	}
+
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, within)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	link, err := repo.LinkOrganization(context.Background(), OrganizationLink{
+		ProjectID: p.ID, OrganizationID: "org-2", CeilingRoleID: "role-inspector-ceiling",
+	})
+	if err != nil {
+		t.Fatalf("seeding link: %v", err)
+	}
+
+	m, err := svc.AddMembership(context.Background(), "creator", p.ID, "user-2", "org-2", "role-observer")
+	if err != nil {
+		t.Fatalf("AddMembership: %v", err)
+	}
+	if m.OrganizationLinkID != link.ID {
+		t.Errorf("membership.OrganizationLinkID = %q, want %q", m.OrganizationLinkID, link.ID)
+	}
+}
+
+func TestService_LinkOrganization_RejectsLinkingOwningOrganization(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	_, err := svc.LinkOrganization(context.Background(), "creator", p.ID, "org-1", "collaborator", "role-x")
+	if !errors.Is(err, ErrCannotLinkOwningOrganization) {
+		t.Fatalf("LinkOrganization error = %v, want ErrCannotLinkOwningOrganization", err)
+	}
+}
+
+func TestService_UpdateMembershipRole_RechecksCeilingForExternalMember(t *testing.T) {
+	repo := newFakeRepository()
+	within := map[string]map[string]bool{
+		"role-observer": {"role-ceiling": true},
+		"role-manager":  {"role-ceiling": false},
+	}
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, within)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	link, _ := repo.LinkOrganization(context.Background(), OrganizationLink{
+		ProjectID: p.ID, OrganizationID: "org-2", CeilingRoleID: "role-ceiling",
+	})
+	_, err := repo.AddMembership(context.Background(), Membership{
+		ProjectID: p.ID, UserID: "user-2", OrganizationID: "org-2", OrganizationLinkID: link.ID, RoleID: "role-observer",
+	})
+	if err != nil {
+		t.Fatalf("seeding membership: %v", err)
+	}
+
+	err = svc.UpdateMembershipRole(context.Background(), "creator", p.ID, "user-2", "role-manager")
+	if !errors.Is(err, ErrRoleExceedsCeiling) {
+		t.Fatalf("UpdateMembershipRole error = %v, want ErrRoleExceedsCeiling", err)
+	}
+}
+
+func TestService_UpdateMembershipRole_OwningOrgMemberSkipsCeilingCheck(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	_, err := repo.AddMembership(context.Background(), Membership{
+		ProjectID: p.ID, UserID: "user-2", OrganizationID: "org-1", RoleID: "role-collaborator",
+	})
+	if err != nil {
+		t.Fatalf("seeding membership: %v", err)
+	}
+
+	if err := svc.UpdateMembershipRole(context.Background(), "creator", p.ID, "user-2", "role-manager"); err != nil {
+		t.Fatalf("UpdateMembershipRole: %v", err)
+	}
+}

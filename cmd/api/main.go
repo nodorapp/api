@@ -25,6 +25,9 @@ import (
 	"github.com/nodorapp/api/internal/platform/db"
 	"github.com/nodorapp/api/internal/platform/httpserver"
 	"github.com/nodorapp/api/internal/platform/redisclient"
+	"github.com/nodorapp/api/internal/projects"
+	projectshttp "github.com/nodorapp/api/internal/projects/http"
+	projectspg "github.com/nodorapp/api/internal/projects/postgres"
 	"github.com/nodorapp/api/internal/rbac"
 	rbachttp "github.com/nodorapp/api/internal/rbac/http"
 	rbacpg "github.com/nodorapp/api/internal/rbac/postgres"
@@ -70,12 +73,14 @@ func main() {
 
 	rbacService := rbac.NewService(rbacpg.NewRepository(pool))
 	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService)
+	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(pool, redisClient))
 	sessionshttp.NewHandlers(sessionsService).Register(mux, auth.RequireAuth(accessTokens))
 	rbachttp.NewHandlers(rbacService).Register(mux, auth.RequireAuth(accessTokens))
 	orgshttp.NewHandlers(orgsService).Register(mux, auth.RequireAuth(accessTokens))
+	projectshttp.NewHandlers(projectsService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 
