@@ -43,6 +43,12 @@ type Repository interface {
 
 	AddMembership(ctx context.Context, m Membership) (Membership, error)
 	FindMembership(ctx context.Context, projectID, userID string) (Membership, error)
+
+	// ListMemberProjectIDs returns every project userID has an active
+	// membership on, across every organization — the sync module's
+	// pull-scope (which projects a user may pull rows from), with no
+	// per-project permission check of its own.
+	ListMemberProjectIDs(ctx context.Context, userID string) ([]string, error)
 	ListMemberships(ctx context.Context, projectID string) ([]Membership, error)
 	UpdateMembershipRole(ctx context.Context, projectID, userID, roleID string) error
 	DeactivateMembership(ctx context.Context, projectID, userID, disabledBy string) error

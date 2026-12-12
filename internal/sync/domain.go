@@ -1,1 +1,95 @@
 package sync
+
+import (
+	"encoding/json"
+)
+
+// Entity types a mutation or a pulled row can be. These are exactly
+// the project-scoped aggregates a field crew can create or edit fully
+// offline (ADR-0003); checklist templates, media bytes, and minute
+// signing are deliberately out of scope here — see plan.md's Phase 8
+// evidence for why.
+const (
+	EntityTypeProject           = "project"
+	EntityTypeObservation       = "observation"
+	EntityTypeDocument          = "document"
+	EntityTypeChecklist         = "checklist"
+	EntityTypeChecklistItemFill = "checklist_item_fill"
+	EntityTypeChecklistFinish   = "checklist_finish"
+	EntityTypeMinute            = "minute"
+)
+
+// Mutation statuses in PushResult.
+const (
+	MutationStatusProcessed = "processed"
+	MutationStatusFailed    = "failed"
+)
+
+// Sync session statuses, matching sync_sessions.status's CHECK
+// constraint.
+const (
+	SessionStatusProcessing = "processing"
+	SessionStatusCompleted  = "completed"
+	SessionStatusPartial    = "partial"
+	SessionStatusFailed     = "failed"
+)
+
+// Mutation is one entry of a push batch. ClientUUID is the id the
+// client already assigned locally (e.g. a project created entirely
+// offline, before any server round trip) — for a "create" mutation the
+// server's own assigned id is mapped back to it in the matching
+// MutationResult, so the client can reconcile its local rows.
+// IdempotencyKey is independent of ClientUUID: it dedupes a retried
+// push of the exact same mutation attempt (ADR-0003), regardless of
+// whether the entity itself was already created under a different id.
+type Mutation struct {
+	ClientUUID     string          `json:"client_uuid"`
+	EntityType     string          `json:"entity_type"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	Payload        json.RawMessage `json:"payload"`
+}
+
+type MutationResult struct {
+	ClientUUID string `json:"client_uuid"`
+	EntityType string `json:"entity_type"`
+	ServerID   string `json:"server_id,omitempty"`
+	UploadURL  string `json:"upload_url,omitempty"` // set only for a "document" mutation
+	Status     string `json:"status"`
+	Error      string `json:"error,omitempty"`
+}
+
+type PushResult struct {
+	SyncSessionID string           `json:"sync_session_id"`
+	Status        string           `json:"status"`
+	Results       []MutationResult `json:"results"`
+}
+
+// PointInput and ParticipantInput mirror minutes.PointInput and
+// minutes.Participant field-for-field — duplicated rather than
+// imported, so this module depends only on its own ports, never on
+// another module's concrete types (ADR-0016).
+type PointInput struct {
+	Point      string `json:"point"`
+	Conclusion string `json:"conclusion"`
+}
+
+type ParticipantInput struct {
+	UserID         string `json:"user_id"`
+	OrganizationID string `json:"organization_id"`
+}
+
+// Entity is one row of a pull page: a whole aggregate (its own fields
+// plus, where relevant, its children embedded in Payload), tagged with
+// the server's monotonic SyncSeq — the client's next cursor is simply
+// the highest SyncSeq it has seen.
+type Entity struct {
+	EntityType string
+	ID         string
+	SyncSeq    int64
+	Payload    json.RawMessage
+}
+
+type PullPage struct {
+	Entities   []Entity
+	NextCursor int64
+}

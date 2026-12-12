@@ -344,6 +344,24 @@ func (r *Repository) FindMembership(ctx context.Context, projectID, userID strin
 	return out, nil
 }
 
+func (r *Repository) ListMemberProjectIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `SELECT project_id::text FROM project_memberships WHERE user_id = $1::uuid AND is_active`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing member project ids: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning project id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r *Repository) ListMemberships(ctx context.Context, projectID string) ([]projects.Membership, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+membershipColumns+`

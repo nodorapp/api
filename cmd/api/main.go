@@ -48,6 +48,9 @@ import (
 	"github.com/nodorapp/api/internal/sessions"
 	sessionshttp "github.com/nodorapp/api/internal/sessions/http"
 	sessionspg "github.com/nodorapp/api/internal/sessions/postgres"
+	"github.com/nodorapp/api/internal/sync"
+	synchttp "github.com/nodorapp/api/internal/sync/http"
+	syncpg "github.com/nodorapp/api/internal/sync/postgres"
 )
 
 func main() {
@@ -98,6 +101,10 @@ func main() {
 	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService, billingService)
 	minutesService := minutes.NewService(minutespg.NewRepository(pool), rbacService, projectsService)
 
+	syncService := sync.NewService(syncpg.NewRepository(pool), projectsService,
+		projectCreatorAdapter{projectsService}, observationsSyncAdapter{observationsService},
+		observationsSyncAdapter{observationsService}, checklistsSyncAdapter{checklistsService}, minutesSyncAdapter{minutesService})
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(pool, redisClient))
 	sessionshttp.NewHandlers(sessionsService).Register(mux, auth.RequireAuth(accessTokens))
@@ -108,6 +115,7 @@ func main() {
 	checklistshttp.NewHandlers(checklistsService).Register(mux, auth.RequireAuth(accessTokens))
 	minuteshttp.NewHandlers(minutesService).Register(mux, auth.RequireAuth(accessTokens))
 	billinghttp.NewHandlers(billingService).Register(mux, auth.RequireAuth(accessTokens))
+	synchttp.NewHandlers(syncService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 
@@ -146,6 +154,85 @@ func (a firebaseVerifierAdapter) Verify(ctx context.Context, idToken string) (se
 		return sessions.FirebaseIdentity{}, err
 	}
 	return sessions.FirebaseIdentity{UID: identity.UID, Email: identity.Email, Name: identity.Name}, nil
+}
+
+// The following adapters let sync.Service call into
+// projects/observations/checklists/minutes without importing their
+// concrete domain types (ADR-0016) — each wraps the real *Service and
+// unwraps its richer return value down to the plain id (or ids/strings)
+// sync's own ports deal in, the same pattern as firebaseVerifierAdapter
+// above.
+
+type projectCreatorAdapter struct {
+	*projects.Service
+}
+
+func (a projectCreatorAdapter) CreateProject(ctx context.Context, userID, organizationID, name string, address []byte, latitude, longitude, investmentAmount, surfaceArea *float64) (string, error) {
+	p, err := a.Service.CreateProject(ctx, userID, organizationID, projects.Project{
+		Name: name, Address: address, Latitude: latitude, Longitude: longitude,
+		InvestmentAmount: investmentAmount, SurfaceArea: surfaceArea,
+	})
+	if err != nil {
+		return "", err
+	}
+	return p.ID, nil
+}
+
+type observationsSyncAdapter struct {
+	*observations.Service
+}
+
+func (a observationsSyncAdapter) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classification *int, latitude, longitude *float64) (string, error) {
+	o, err := a.Service.CreateObservation(ctx, userID, projectID, kind, comment, classification, latitude, longitude)
+	if err != nil {
+		return "", err
+	}
+	return o.ID, nil
+}
+
+func (a observationsSyncAdapter) CreateDocument(ctx context.Context, userID, projectID, title, category, mimeType string, sizeBytes int64) (string, string, error) {
+	doc, uploadURL, err := a.Service.CreateDocument(ctx, userID, projectID, title, category, mimeType, sizeBytes)
+	if err != nil {
+		return "", "", err
+	}
+	return doc.ID, uploadURL, nil
+}
+
+type checklistsSyncAdapter struct {
+	*checklists.Service
+}
+
+func (a checklistsSyncAdapter) CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (string, error) {
+	c, _, err := a.Service.CreateChecklist(ctx, userID, projectID, templateID, location)
+	if err != nil {
+		return "", err
+	}
+	return c.ID, nil
+}
+
+func (a checklistsSyncAdapter) FillChecklistItem(ctx context.Context, userID, checklistID, itemID string, passes *bool, comment string) error {
+	_, err := a.Service.FillChecklistItem(ctx, userID, checklistID, itemID, passes, comment)
+	return err
+}
+
+type minutesSyncAdapter struct {
+	*minutes.Service
+}
+
+func (a minutesSyncAdapter) CreateMinute(ctx context.Context, userID, projectID, topic string, points []sync.PointInput, participants []sync.ParticipantInput) (string, error) {
+	minutePoints := make([]minutes.PointInput, len(points))
+	for i, p := range points {
+		minutePoints[i] = minutes.PointInput{Point: p.Point, Conclusion: p.Conclusion}
+	}
+	minuteParticipants := make([]minutes.Participant, len(participants))
+	for i, p := range participants {
+		minuteParticipants[i] = minutes.Participant{UserID: p.UserID, OrganizationID: p.OrganizationID}
+	}
+	m, _, _, err := a.Service.CreateMinute(ctx, userID, projectID, topic, minutePoints, minuteParticipants)
+	if err != nil {
+		return "", err
+	}
+	return m.ID, nil
 }
 
 // healthzHandler reports whether the API can reach Postgres and Redis, so

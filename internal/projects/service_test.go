@@ -148,6 +148,16 @@ func (f *fakeRepository) FindMembership(ctx context.Context, projectID, userID s
 	return m, nil
 }
 
+func (f *fakeRepository) ListMemberProjectIDs(ctx context.Context, userID string) ([]string, error) {
+	var ids []string
+	for _, m := range f.memberships {
+		if m.UserID == userID && m.IsActive {
+			ids = append(ids, m.ProjectID)
+		}
+	}
+	return ids, nil
+}
+
 func (f *fakeRepository) ListMemberships(ctx context.Context, projectID string) ([]Membership, error) {
 	var out []Membership
 	for _, m := range f.memberships {

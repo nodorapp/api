@@ -60,6 +60,12 @@ func (s *Service) IsProjectMember(ctx context.Context, userID, projectID string)
 	return true, nil
 }
 
+// ListMemberProjectIDs returns userID's pull-scope for sync.Service —
+// see Repository.ListMemberProjectIDs.
+func (s *Service) ListMemberProjectIDs(ctx context.Context, userID string) ([]string, error) {
+	return s.repo.ListMemberProjectIDs(ctx, userID)
+}
+
 func (s *Service) ListProjects(ctx context.Context, organizationID string) ([]Project, error) {
 	return s.repo.ListProjectsByOrganization(ctx, organizationID)
 }
