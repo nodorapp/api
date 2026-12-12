@@ -12,6 +12,7 @@ type Config struct {
 	RedisURL    string
 
 	FirebaseProjectID string
+	AuthJWTSecret     string
 
 	StripeSecretKey     string
 	StripeWebhookSecret string
@@ -22,16 +23,18 @@ type Config struct {
 	SpacesRegion string
 }
 
-// Load reads the configuration from the process environment. DatabaseURL and
-// RedisURL are required because internal/platform/db and
-// internal/platform/redisclient need them to connect; the rest are left
-// optional until the modules that use them (auth, billing, observations) are
+// Load reads the configuration from the process environment. DatabaseURL,
+// RedisURL, FirebaseProjectID, and AuthJWTSecret are required because
+// internal/platform/db, internal/platform/redisclient, and
+// internal/platform/auth all need them to function (ADR-0029); the rest are
+// left optional until the modules that use them (billing, observations) are
 // built in later phases.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		RedisURL:            os.Getenv("REDIS_URL"),
 		FirebaseProjectID:   os.Getenv("FIREBASE_PROJECT_ID"),
+		AuthJWTSecret:       os.Getenv("AUTH_JWT_SECRET"),
 		StripeSecretKey:     os.Getenv("STRIPE_SECRET_KEY"),
 		StripeWebhookSecret: os.Getenv("STRIPE_WEBHOOK_SECRET"),
 		SpacesKey:           os.Getenv("SPACES_KEY"),
@@ -45,6 +48,12 @@ func Load() (Config, error) {
 	}
 	if cfg.RedisURL == "" {
 		return Config{}, fmt.Errorf("REDIS_URL is required")
+	}
+	if cfg.FirebaseProjectID == "" {
+		return Config{}, fmt.Errorf("FIREBASE_PROJECT_ID is required")
+	}
+	if cfg.AuthJWTSecret == "" {
+		return Config{}, fmt.Errorf("AUTH_JWT_SECRET is required")
 	}
 
 	return cfg, nil

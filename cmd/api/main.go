@@ -17,10 +17,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/nodorapp/api/internal/platform/auth"
 	"github.com/nodorapp/api/internal/platform/config"
 	"github.com/nodorapp/api/internal/platform/db"
 	"github.com/nodorapp/api/internal/platform/httpserver"
 	"github.com/nodorapp/api/internal/platform/redisclient"
+	"github.com/nodorapp/api/internal/sessions"
+	sessionshttp "github.com/nodorapp/api/internal/sessions/http"
+	sessionspg "github.com/nodorapp/api/internal/sessions/postgres"
 )
 
 func main() {
@@ -49,8 +53,18 @@ func main() {
 	}
 	defer redisClient.Close()
 
+	firebaseVerifier := auth.NewFirebaseVerifier(cfg.FirebaseProjectID)
+	accessTokens := auth.NewAccessTokenIssuer(cfg.AuthJWTSecret)
+
+	sessionsService := sessions.NewService(
+		sessionspg.NewRepository(pool),
+		firebaseVerifierAdapter{firebaseVerifier},
+		accessTokens,
+	)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(pool, redisClient))
+	sessionshttp.NewHandlers(sessionsService).Register(mux, auth.RequireAuth(accessTokens))
 
 	srv := httpserver.New(":8080", mux, logger)
 
@@ -73,6 +87,22 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http_server_shutdown_failed", "error", err)
 	}
+}
+
+// firebaseVerifierAdapter adapts *auth.FirebaseVerifier to sessions.FirebaseVerifier.
+// The sessions module declares its own FirebaseIdentity type to stay decoupled
+// from internal/platform/auth (ADR-0016), so this tiny conversion lives here,
+// in the explicit wiring layer (ADR-0028), rather than in either package.
+type firebaseVerifierAdapter struct {
+	*auth.FirebaseVerifier
+}
+
+func (a firebaseVerifierAdapter) Verify(ctx context.Context, idToken string) (sessions.FirebaseIdentity, error) {
+	identity, err := a.FirebaseVerifier.Verify(ctx, idToken)
+	if err != nil {
+		return sessions.FirebaseIdentity{}, err
+	}
+	return sessions.FirebaseIdentity{UID: identity.UID, Email: identity.Email, Name: identity.Name}, nil
 }
 
 // healthzHandler reports whether the API can reach Postgres and Redis, so
