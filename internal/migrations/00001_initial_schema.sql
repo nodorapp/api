@@ -1,14 +1,16 @@
 -- =====================================================================
--- Supervisión de proyectos — esquema Postgres (reconciliado contra ADRs
--- 001–028 y contra el dump real de v0.1.3 / Bitácora Digital).
--- Generado 2026-12-11. Ejecutar como primera migración goose (ADR-017).
+-- Project supervision — Postgres schema (reconciled against ADRs
+-- 0001-0028 and against the real v0.1.3 / Bitácora Digital dump).
+-- Generated 2026-12-11. First goose migration (ADR-0017).
 -- =====================================================================
+
+-- +goose Up
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- gen_random_uuid()
 CREATE EXTENSION IF NOT EXISTS citext;    -- email case-insensitive
 
 -- ---------------------------------------------------------------------
--- Organizaciones y usuarios
+-- Organizations and users
 -- ---------------------------------------------------------------------
 
 CREATE TABLE organizations (
@@ -23,8 +25,8 @@ CREATE TABLE organizations (
 );
 CREATE INDEX idx_organizations_active ON organizations (id) WHERE deleted_at IS NULL;
 
--- ADR-023: Firebase Auth es el proveedor de identidad; firebase_uid es
--- el enlace, no se emite ni almacena contraseña aquí.
+-- ADR-0028: Firebase Auth is the identity provider; firebase_uid is
+-- the link — no password is issued or stored here.
 CREATE TABLE users (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     firebase_uid            TEXT NOT NULL UNIQUE,
@@ -40,10 +42,10 @@ CREATE TABLE users (
 );
 
 -- ---------------------------------------------------------------------
--- ADR-027: catálogo de permisos y roles por alcance
+-- ADR-0025: scoped permission catalog and roles
 -- ---------------------------------------------------------------------
 
--- Catálogo fijo, sembrado por migración, nunca editable por organizaciones.
+-- Fixed catalog, seeded by migration, never editable by organizations.
 CREATE TABLE permissions (
     id          SMALLSERIAL PRIMARY KEY,
     key         TEXT NOT NULL UNIQUE,              -- ej. 'project.create'
@@ -51,22 +53,22 @@ CREATE TABLE permissions (
     description TEXT NOT NULL
 );
 
--- organization_id NULL = rol de sistema (disponible para cualquier org).
--- organization_id no nulo = rol personalizado de esa organización.
+-- organization_id NULL = system role (available to any org).
+-- organization_id not null = that organization's custom role.
 CREATE TABLE roles (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
     scope           TEXT NOT NULL CHECK (scope IN ('organization','project')),
     name            TEXT NOT NULL,
     is_system       BOOLEAN NOT NULL DEFAULT false,
-    is_owner        BOOLEAN NOT NULL DEFAULT false,  -- bypassa role_permissions: todo permiso presente y futuro
+    is_owner        BOOLEAN NOT NULL DEFAULT false,  -- bypasses role_permissions: every present and future permission
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT roles_system_no_org CHECK (NOT (is_system AND organization_id IS NOT NULL)),
     CONSTRAINT roles_owner_is_system CHECK (NOT (is_owner AND NOT is_system)),
     UNIQUE (organization_id, scope, name)
 );
--- UNIQUE arriba no detecta colisiones entre roles de sistema (organization_id
--- NULL no es comparable); se refuerza aparte:
+-- The UNIQUE above doesn't catch collisions between system roles
+-- (organization_id NULL isn't comparable); enforced separately:
 CREATE UNIQUE INDEX idx_roles_system_name ON roles (scope, name) WHERE organization_id IS NULL;
 
 CREATE TABLE role_permissions (
@@ -86,7 +88,7 @@ CREATE TABLE org_memberships (
 );
 
 -- ---------------------------------------------------------------------
--- Proyectos, colaboración cruzada y membresías
+-- Projects, cross-organization collaboration, and memberships
 -- ---------------------------------------------------------------------
 
 CREATE TABLE projects (
@@ -115,7 +117,7 @@ CREATE TABLE project_progress_snapshots (
     UNIQUE (project_id, recorded_on)
 );
 
--- ADR-027: ceiling_role_id reemplaza el enum fijo access_level.
+-- ADR-0025: ceiling_role_id replaces the fixed access_level enum.
 CREATE TABLE project_organizations (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id        UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -143,7 +145,7 @@ CREATE TABLE project_memberships (
 );
 
 -- ---------------------------------------------------------------------
--- Observaciones (notas/reportes fotográficos) y binarios
+-- Observations (field notes/photo reports) and binary assets
 -- ---------------------------------------------------------------------
 
 CREATE TABLE observations (
@@ -163,8 +165,8 @@ CREATE TABLE observations (
     UNIQUE (project_id, sequence_number)
 );
 
--- owner_type/owner_id es polimórfico: Postgres no soporta FK polimórficas,
--- la integridad referencial de ese par se valida en el backend (Go).
+-- owner_type/owner_id is polymorphic: Postgres doesn't support polymorphic
+-- FKs, so that pair's referential integrity is validated in the backend (Go).
 CREATE TABLE media_assets (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     owner_type    TEXT NOT NULL CHECK (owner_type IN ('observation','document','ticket_message')),
@@ -184,8 +186,9 @@ CREATE TABLE media_assets (
 );
 CREATE INDEX idx_media_assets_owner ON media_assets (owner_type, owner_id);
 
--- Normaliza contra el dump: documents ya no duplica url/size/mime, apunta
--- a un media_asset (mejora respecto a v0.1.3, que repetía esas columnas).
+-- Normalized against the dump: documents no longer duplicates url/size/mime,
+-- it points to a media_asset instead (an improvement over v0.1.3, which
+-- repeated those columns).
 CREATE TABLE documents (
     id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id     UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -198,7 +201,7 @@ CREATE TABLE documents (
 );
 
 -- ---------------------------------------------------------------------
--- Checklists: plantillas y diligenciados (ADR-024: versionado por fila)
+-- Checklists: templates and filled instances (ADR-0027: row-based versioning)
 -- ---------------------------------------------------------------------
 
 CREATE TABLE checklist_templates (
@@ -236,7 +239,7 @@ CREATE TABLE checklist_template_items (
 CREATE TABLE checklists (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id           UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    checklist_template_id UUID NOT NULL REFERENCES checklist_templates(id), -- versión fija, nunca "la actual"
+    checklist_template_id UUID NOT NULL REFERENCES checklist_templates(id), -- fixed version, never "the current one"
     root_uuid            UUID NOT NULL,
     parent_id            UUID REFERENCES checklists(id),
     version              INTEGER NOT NULL DEFAULT 1,
@@ -259,7 +262,7 @@ CREATE TABLE checklist_items (
 );
 
 -- ---------------------------------------------------------------------
--- Minutas (mismo patrón de versionado que checklists)
+-- Minutes (same versioning pattern as checklists)
 -- ---------------------------------------------------------------------
 
 CREATE TABLE minutes (
@@ -296,7 +299,7 @@ CREATE TABLE minute_participants (
 );
 
 -- ---------------------------------------------------------------------
--- ADR-028: planes, suscripción (estado) y compras (historial)
+-- ADR-0026: plans, subscription (state), and purchases (history)
 -- ---------------------------------------------------------------------
 
 CREATE TABLE plans (
@@ -307,7 +310,7 @@ CREATE TABLE plans (
     annual_price_cents      INTEGER,
     stripe_monthly_price_id TEXT,
     stripe_annual_price_id  TEXT,
-    projects_limit          INTEGER, -- NULL = sin límite
+    projects_limit          INTEGER, -- NULL = no limit
     users_limit             INTEGER,
     storage_limit_gb        INTEGER,
     photo_limit             INTEGER,
@@ -322,7 +325,7 @@ CREATE TABLE plan_features (
     PRIMARY KEY (plan_id, feature_key)
 );
 
--- Estado actual, 1:1 con organización. Se upserta en cada webhook de Stripe.
+-- Current state, 1:1 with the organization. Upserted on every Stripe webhook.
 CREATE TABLE subscriptions (
     id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id       UUID NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE CASCADE,
@@ -336,7 +339,7 @@ CREATE TABLE subscriptions (
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Ledger append-only. Nunca se actualiza una fila existente.
+-- Append-only ledger. An existing row is never updated.
 CREATE TABLE purchases (
     id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     organization_id          UUID NOT NULL REFERENCES organizations(id),
@@ -363,7 +366,7 @@ CREATE TABLE usage_counters (
 );
 
 -- ---------------------------------------------------------------------
--- ADR-022: sesiones multi-dispositivo y push
+-- ADR-0022: multi-device sessions and push
 -- ---------------------------------------------------------------------
 
 CREATE TABLE sessions (
@@ -380,8 +383,8 @@ CREATE TABLE sessions (
     UNIQUE (user_id, device_id)
 );
 
--- fcm_token NO es globalmente único (el dump v0.1.3 sí lo tenía así, y
--- es el bug que detectamos): el upsert es por (user_id, device_id).
+-- fcm_token is NOT globally unique (v0.1.3's dump had it that way, and
+-- that's the bug we found): the upsert key is (user_id, device_id).
 CREATE TABLE device_push_tokens (
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     device_id  TEXT NOT NULL,
@@ -391,7 +394,7 @@ CREATE TABLE device_push_tokens (
 );
 
 -- ---------------------------------------------------------------------
--- ADR-003: sync offline-first
+-- ADR-0003: offline-first sync
 -- ---------------------------------------------------------------------
 
 CREATE TABLE sync_sessions (
@@ -407,7 +410,8 @@ CREATE TABLE sync_sessions (
 );
 
 -- ---------------------------------------------------------------------
--- Invitaciones, tickets de soporte (ADR-026), auditoría y superadmin
+-- Invites, support tickets, audit log, and superadmin
+-- (no ADR yet documents the support-tickets decision — see plan.md)
 -- ---------------------------------------------------------------------
 
 CREATE TABLE invites (
@@ -459,8 +463,8 @@ CREATE TABLE platform_admins (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Idempotencia de webhooks entrantes (Stripe, etc.) — patrón ya probado
--- en v0.1.3, se conserva tal cual.
+-- Idempotency for inbound webhooks (Stripe, etc.) — a pattern already
+-- proven in v0.1.3, kept as-is.
 CREATE TABLE webhook_events (
     id         BIGSERIAL PRIMARY KEY,
     provider   TEXT NOT NULL,
@@ -470,15 +474,17 @@ CREATE TABLE webhook_events (
 );
 
 -- =====================================================================
--- Triggers de integridad
+-- Integrity triggers
 -- =====================================================================
 
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION set_updated_at() RETURNS TRIGGER AS $$
 BEGIN
   NEW.updated_at = now();
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd
 
 CREATE TRIGGER trg_organizations_updated_at BEFORE UPDATE ON organizations
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -493,8 +499,9 @@ CREATE TRIGGER trg_tickets_updated_at BEFORE UPDATE ON tickets
 CREATE TRIGGER trg_subscriptions_updated_at BEFORE UPDATE ON subscriptions
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- ADR-027: un role_id debe tener el scope correcto y, si no es de sistema,
--- pertenecer a la misma organización que la fila que lo usa.
+-- ADR-0025: a role_id must have the correct scope and, if it isn't a
+-- system role, belong to the same organization as the row that uses it.
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_role_scope() RETURNS TRIGGER AS $$
 DECLARE
   v_scope TEXT;
@@ -513,6 +520,7 @@ BEGIN
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd
 
 CREATE TRIGGER trg_org_memberships_role_scope
   BEFORE INSERT OR UPDATE ON org_memberships
@@ -522,8 +530,9 @@ CREATE TRIGGER trg_project_memberships_role_scope
   BEFORE INSERT OR UPDATE ON project_memberships
   FOR EACH ROW EXECUTE FUNCTION enforce_role_scope('project');
 
--- El techo de una organización vinculada debe ser un rol de scope project,
--- y si es personalizado debe pertenecer a la organización dueña del proyecto.
+-- The ceiling of a linked organization must be a project-scoped role,
+-- and if it's custom it must belong to the organization that owns the project.
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_ceiling_role_scope() RETURNS TRIGGER AS $$
 DECLARE
   v_scope TEXT;
@@ -541,13 +550,15 @@ BEGIN
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd
 
 CREATE TRIGGER trg_project_organizations_ceiling_scope
   BEFORE INSERT OR UPDATE ON project_organizations
   FOR EACH ROW EXECUTE FUNCTION enforce_ceiling_role_scope();
 
--- Si organization_id de la membresía no es la organización dueña del
--- proyecto, project_organization_id (el techo) es obligatorio.
+-- If the membership's organization_id isn't the organization that owns
+-- the project, project_organization_id (the ceiling) is required.
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_project_membership_ceiling() RETURNS TRIGGER AS $$
 DECLARE
   v_owner_org UUID;
@@ -559,15 +570,16 @@ BEGIN
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd
 
 CREATE TRIGGER trg_project_memberships_ceiling_required
   BEFORE INSERT OR UPDATE ON project_memberships
   FOR EACH ROW EXECUTE FUNCTION enforce_project_membership_ceiling();
 
 -- =====================================================================
--- Seed: catálogo de permisos y roles de sistema
--- Lista representativa, no exhaustiva — se completa a medida que el
--- backend define sus endpoints, pero el mecanismo queda fijo.
+-- Seed: permission catalog and system roles
+-- Representative list, not exhaustive — it's filled in as the backend
+-- defines its endpoints, but the mechanism itself is fixed.
 -- =====================================================================
 
 INSERT INTO permissions (key, scope, description) VALUES
@@ -600,14 +612,14 @@ INSERT INTO roles (organization_id, scope, name, is_system, is_owner) VALUES
   (NULL, 'project', 'observer',     true, false)
 ON CONFLICT DO NOTHING;
 
--- admin: todo menos billing.manage y role.manage (reservados a owner)
+-- admin: everything except billing.manage and role.manage (reserved for owner)
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r, permissions p
 WHERE r.scope = 'organization' AND r.name = 'admin' AND r.organization_id IS NULL
   AND p.key NOT IN ('billing.manage','role.manage')
 ON CONFLICT DO NOTHING;
 
--- member: puede operar sobre proyectos pero no gestionar la organización
+-- member: can operate on projects but not manage the organization
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r, permissions p
 WHERE r.scope = 'organization' AND r.name = 'member' AND r.organization_id IS NULL
@@ -615,38 +627,80 @@ WHERE r.scope = 'organization' AND r.name = 'member' AND r.organization_id IS NU
                 'checklist_template.manage','ticket.create','ticket.respond')
 ON CONFLICT DO NOTHING;
 
--- viewer: solo lectura (sin permisos de escritura en el catálogo seed)
+-- viewer: read-only (no write permissions in the seed catalog)
 
--- manager (proyecto): control operativo total dentro del proyecto
+-- manager (project): full operational control within the project
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r, permissions p
 WHERE r.scope = 'project' AND r.name = 'manager' AND r.organization_id IS NULL
   AND p.scope = 'project'
 ON CONFLICT DO NOTHING;
 
--- collaborator: puede crear contenido de campo, no borrar ni administrar
+-- collaborator: can create field content, not delete or administer
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r, permissions p
 WHERE r.scope = 'project' AND r.name = 'collaborator' AND r.organization_id IS NULL
   AND p.key IN ('observation.create','document.upload','checklist.fill','minute.create','minute.sign')
 ON CONFLICT DO NOTHING;
 
--- inspector (organización externa vinculada): puede inspeccionar y firmar
+-- inspector (linked external organization): can inspect and sign
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r, permissions p
 WHERE r.scope = 'project' AND r.name = 'inspector' AND r.organization_id IS NULL
   AND p.key IN ('observation.create','checklist.fill','minute.sign')
 ON CONFLICT DO NOTHING;
 
--- observer (organización externa vinculada): solo lectura (sin permisos
--- de escritura en el catálogo seed)
+-- observer (linked external organization): read-only (no write
+-- permissions in the seed catalog)
 
 -- =====================================================================
--- Fuera de alcance deliberadamente en este archivo (ver doc de ADRs):
---  * RLS (Row-Level Security) por organization_id — se define junto con
---    el middleware de autenticación del backend Go, no aquí, para fijar
---    primero cómo se setea app.current_org_id por request.
---  * Particionado de media_assets/audit_log por fecha — solo si el
---    volumen real lo justifica (ver Pendientes: validar volumen real).
---  * Política de backups/RPO-RTO — pendiente explícito (ver doc).
+-- Deliberately out of scope in this file (see the ADR docs):
+--  * Row-Level Security (RLS) by organization_id — defined together with
+--    the Go backend's auth middleware, not here, to settle first how
+--    app.current_org_id gets set per request.
+--  * Partitioning media_assets/audit_log by date — only if real volume
+--    justifies it (see open questions: validate real volume).
+--  * Backup/RPO-RTO policy — an explicit open question (see platform-docs).
 -- =====================================================================
+
+-- +goose Down
+
+DROP TABLE IF EXISTS webhook_events CASCADE;
+DROP TABLE IF EXISTS platform_admins CASCADE;
+DROP TABLE IF EXISTS audit_log CASCADE;
+DROP TABLE IF EXISTS ticket_messages CASCADE;
+DROP TABLE IF EXISTS tickets CASCADE;
+DROP TABLE IF EXISTS invites CASCADE;
+DROP TABLE IF EXISTS sync_sessions CASCADE;
+DROP TABLE IF EXISTS device_push_tokens CASCADE;
+DROP TABLE IF EXISTS sessions CASCADE;
+DROP TABLE IF EXISTS usage_counters CASCADE;
+DROP TABLE IF EXISTS purchases CASCADE;
+DROP TABLE IF EXISTS subscriptions CASCADE;
+DROP TABLE IF EXISTS plan_features CASCADE;
+DROP TABLE IF EXISTS plans CASCADE;
+DROP TABLE IF EXISTS minute_participants CASCADE;
+DROP TABLE IF EXISTS minute_points CASCADE;
+DROP TABLE IF EXISTS minutes CASCADE;
+DROP TABLE IF EXISTS checklist_items CASCADE;
+DROP TABLE IF EXISTS checklists CASCADE;
+DROP TABLE IF EXISTS checklist_template_items CASCADE;
+DROP TABLE IF EXISTS checklist_templates CASCADE;
+DROP TABLE IF EXISTS documents CASCADE;
+DROP TABLE IF EXISTS media_assets CASCADE;
+DROP TABLE IF EXISTS observations CASCADE;
+DROP TABLE IF EXISTS project_memberships CASCADE;
+DROP TABLE IF EXISTS project_organizations CASCADE;
+DROP TABLE IF EXISTS project_progress_snapshots CASCADE;
+DROP TABLE IF EXISTS projects CASCADE;
+DROP TABLE IF EXISTS org_memberships CASCADE;
+DROP TABLE IF EXISTS role_permissions CASCADE;
+DROP TABLE IF EXISTS roles CASCADE;
+DROP TABLE IF EXISTS permissions CASCADE;
+DROP TABLE IF EXISTS users CASCADE;
+DROP TABLE IF EXISTS organizations CASCADE;
+
+DROP FUNCTION IF EXISTS enforce_project_membership_ceiling();
+DROP FUNCTION IF EXISTS enforce_ceiling_role_scope();
+DROP FUNCTION IF EXISTS enforce_role_scope();
+DROP FUNCTION IF EXISTS set_updated_at();
