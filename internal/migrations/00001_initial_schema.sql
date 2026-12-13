@@ -25,7 +25,7 @@ CREATE TABLE organizations (
 );
 CREATE INDEX idx_organizations_active ON organizations (id) WHERE deleted_at IS NULL;
 
--- ADR-0028: Firebase Auth is the identity provider; firebase_uid is
+-- ADR-0029: Firebase Auth is the identity provider; firebase_uid is
 -- the link — no password is issued or stored here.
 CREATE TABLE users (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
