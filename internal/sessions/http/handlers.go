@@ -95,6 +95,7 @@ func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
 
 type sessionResponse struct {
 	ID         string `json:"id"`
+	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	Platform   string `json:"platform"`
 	LastUsedAt string `json:"last_used_at"`
@@ -114,6 +115,7 @@ func (h *Handlers) listSessions(w http.ResponseWriter, r *http.Request) {
 	for _, s := range list {
 		out = append(out, sessionResponse{
 			ID:         s.ID,
+			DeviceID:   s.DeviceID,
 			DeviceName: s.DeviceName,
 			Platform:   s.Platform,
 			LastUsedAt: s.LastUsedAt.Format(time.RFC3339),
