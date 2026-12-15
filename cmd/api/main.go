@@ -159,7 +159,12 @@ func (a firebaseVerifierAdapter) Verify(ctx context.Context, idToken string) (se
 	if err != nil {
 		return sessions.FirebaseIdentity{}, err
 	}
-	return sessions.FirebaseIdentity{UID: identity.UID, Email: identity.Email, Name: identity.Name}, nil
+	return sessions.FirebaseIdentity{
+		UID:     identity.UID,
+		Email:   identity.Email,
+		Name:    identity.Name,
+		Picture: identity.Picture,
+	}, nil
 }
 
 // The following adapters let sync.Service call into

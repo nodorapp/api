@@ -46,21 +46,38 @@ func TestRepository_FindOrCreateUserByFirebaseUID(t *testing.T) {
 	repo := NewRepository(pool)
 	ctx := context.Background()
 
-	id1, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A")
+	id1, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "https://example.com/first.jpg")
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
 	if id1 == "" {
 		t.Fatal("expected a non-empty user id")
 	}
+	if got := avatarURLFor(ctx, t, pool, id1); got != "https://example.com/first.jpg" {
+		t.Errorf("avatar url after signup = %q, want the picture claim from the first login", got)
+	}
 
-	id2, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A")
+	// Re-login with an updated Google profile picture — the stored avatar
+	// must follow, not stay stuck at whatever it was on first login.
+	id2, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "https://example.com/updated.jpg")
 	if err != nil {
 		t.Fatalf("second call: %v", err)
 	}
 	if id1 != id2 {
 		t.Errorf("same firebase uid returned different user ids: %s vs %s", id1, id2)
 	}
+	if got := avatarURLFor(ctx, t, pool, id2); got != "https://example.com/updated.jpg" {
+		t.Errorf("avatar url after re-login = %q, want the updated picture claim", got)
+	}
+}
+
+func avatarURLFor(ctx context.Context, t *testing.T, pool *pgxpool.Pool, userID string) string {
+	t.Helper()
+	var avatarURL string
+	if err := pool.QueryRow(ctx, `SELECT coalesce(avatar_url, '') FROM users WHERE id = $1`, userID).Scan(&avatarURL); err != nil {
+		t.Fatalf("querying avatar_url: %v", err)
+	}
+	return avatarURL
 }
 
 func TestRepository_SessionLifecycle(t *testing.T) {
@@ -68,7 +85,7 @@ func TestRepository_SessionLifecycle(t *testing.T) {
 	repo := NewRepository(pool)
 	ctx := context.Background()
 
-	userID, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A")
+	userID, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
 	if err != nil {
 		t.Fatalf("creating user: %v", err)
 	}
@@ -145,11 +162,11 @@ func TestRepository_DevicePushTokenUpsertDoesNotCollideAcrossDevices(t *testing.
 	repo := NewRepository(pool)
 	ctx := context.Background()
 
-	user1, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A")
+	user1, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
 	if err != nil {
 		t.Fatalf("creating user1: %v", err)
 	}
-	user2, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-2", "b@example.com", "B")
+	user2, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-2", "b@example.com", "B", "")
 	if err != nil {
 		t.Fatalf("creating user2: %v", err)
 	}

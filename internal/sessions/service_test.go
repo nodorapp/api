@@ -12,6 +12,7 @@ import (
 // orchestration logic without a real Postgres instance (ADR-0016).
 type fakeRepository struct {
 	usersByFirebaseUID map[string]string // firebase uid -> user id
+	usersAvatarURL     map[string]string // user id -> avatar url
 	nextUserID         int
 
 	sessions   map[string]Session // session id -> session
@@ -22,6 +23,7 @@ type fakeRepository struct {
 func newFakeRepository() *fakeRepository {
 	return &fakeRepository{
 		usersByFirebaseUID: map[string]string{},
+		usersAvatarURL:     map[string]string{},
 		sessions:           map[string]Session{},
 		pushTokens:         map[string]string{},
 	}
@@ -32,12 +34,14 @@ func (f *fakeRepository) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, f.nextSeq)
 }
 
-func (f *fakeRepository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName string) (string, error) {
+func (f *fakeRepository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, error) {
 	if id, ok := f.usersByFirebaseUID[firebaseUID]; ok {
+		f.usersAvatarURL[id] = avatarURL
 		return id, nil
 	}
 	id := f.nextID("user")
 	f.usersByFirebaseUID[firebaseUID] = id
+	f.usersAvatarURL[id] = avatarURL
 	return id, nil
 }
 
@@ -155,6 +159,34 @@ func TestService_Login_CreatesUserAndSession(t *testing.T) {
 
 	if len(repo.sessions) != 1 {
 		t.Fatalf("expected 1 session, got %d", len(repo.sessions))
+	}
+}
+
+func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
+	repo := newFakeRepository()
+	identity := FirebaseIdentity{UID: "fb-1", Email: "a@example.com", Picture: "https://example.com/first.jpg"}
+	svc := NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{})
+
+	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	userID := repo.usersByFirebaseUID["fb-1"]
+	if got := repo.usersAvatarURL[userID]; got != "https://example.com/first.jpg" {
+		t.Fatalf("avatar url after signup = %q, want the Firebase picture claim", got)
+	}
+
+	// Re-login with an updated Google profile picture (e.g. the user
+	// changed it) — the stored avatar must follow, not stay stuck at
+	// whatever it was on first login.
+	identity.Picture = "https://example.com/updated.jpg"
+	svc = NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{})
+	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
+		t.Fatalf("second Login: %v", err)
+	}
+
+	if got := repo.usersAvatarURL[userID]; got != "https://example.com/updated.jpg" {
+		t.Fatalf("avatar url after re-login = %q, want the updated picture claim", got)
 	}
 }
 

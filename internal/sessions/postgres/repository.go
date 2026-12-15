@@ -32,14 +32,14 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 // FindOrCreateUserByFirebaseUID upserts a minimal users row for a Firebase
 // UID. See the Repository interface doc in internal/sessions/ports.go for
 // why this stays minimal.
-func (r *Repository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName string) (string, error) {
+func (r *Repository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, error) {
 	var userID string
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO users (firebase_uid, email, display_name, last_login_at)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (firebase_uid) DO UPDATE SET last_login_at = now()
+		INSERT INTO users (firebase_uid, email, display_name, avatar_url, last_login_at)
+		VALUES ($1, $2, $3, nullif($4, ''), now())
+		ON CONFLICT (firebase_uid) DO UPDATE SET avatar_url = nullif($4, ''), last_login_at = now()
 		RETURNING id::text
-	`, firebaseUID, email, displayName).Scan(&userID)
+	`, firebaseUID, email, displayName, avatarURL).Scan(&userID)
 	if err != nil {
 		return "", fmt.Errorf("upserting user: %w", err)
 	}

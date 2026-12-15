@@ -18,9 +18,10 @@ const googleCertsURL = "https://www.googleapis.com/robot/v1/metadata/x509/secure
 
 // FirebaseIdentity is the identity carried by a verified Firebase ID token.
 type FirebaseIdentity struct {
-	UID   string
-	Email string
-	Name  string
+	UID     string
+	Email   string
+	Name    string
+	Picture string
 }
 
 // FirebaseVerifier verifies Firebase Auth ID tokens against Google's public
@@ -89,8 +90,9 @@ func parseFirebaseToken(idToken, projectID string, keys map[string]*rsa.PublicKe
 	}
 	email, _ := claims["email"].(string)
 	name, _ := claims["name"].(string)
+	picture, _ := claims["picture"].(string)
 
-	return FirebaseIdentity{UID: uid, Email: email, Name: name}, nil
+	return FirebaseIdentity{UID: uid, Email: email, Name: name, Picture: picture}, nil
 }
 
 // publicKeys returns Google's current public keys, refetching at most once

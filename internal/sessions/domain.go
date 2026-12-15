@@ -32,9 +32,10 @@ type NewSession struct {
 // (ADR-0029). Declared here, not imported from internal/platform/auth, so
 // the domain core stays decoupled from that concrete adapter (ADR-0016).
 type FirebaseIdentity struct {
-	UID   string
-	Email string
-	Name  string
+	UID     string
+	Email   string
+	Name    string
+	Picture string
 }
 
 // LoginResult is what a successful login or refresh returns to the client.

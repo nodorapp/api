@@ -41,7 +41,7 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		displayName = identity.Email
 	}
 
-	userID, err := s.repo.FindOrCreateUserByFirebaseUID(ctx, identity.UID, identity.Email, displayName)
+	userID, err := s.repo.FindOrCreateUserByFirebaseUID(ctx, identity.UID, identity.Email, displayName, identity.Picture)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("finding or creating user: %w", err)
 	}

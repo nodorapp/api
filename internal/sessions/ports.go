@@ -22,7 +22,7 @@ type Repository interface {
 	// profile management (beyond this bootstrap row) belongs to the
 	// organizations module (Phase 3) — this only creates enough of a user
 	// to attach a session to.
-	FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName string) (userID string, err error)
+	FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, err error)
 
 	CreateSession(ctx context.Context, s NewSession) (Session, error)
 	FindActiveSessionByRefreshHash(ctx context.Context, refreshHash string) (Session, error)
