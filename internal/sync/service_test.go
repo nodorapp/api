@@ -95,11 +95,16 @@ type fakeChecklists struct {
 	lastProjectID string
 	filled        bool
 	finished      bool
+	items         []ChecklistItemResult
 }
 
-func (f *fakeChecklists) CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (string, error) {
+func (f *fakeChecklists) CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (string, []ChecklistItemResult, error) {
 	f.lastProjectID = projectID
-	return "checklist-1", nil
+	items := f.items
+	if items == nil {
+		items = []ChecklistItemResult{{ID: "item-1", ChecklistTemplateItemID: "tmpl-item-1", Concept: "Fire extinguisher present"}}
+	}
+	return "checklist-1", items, nil
 }
 
 func (f *fakeChecklists) FillChecklistItem(ctx context.Context, userID, checklistID, itemID string, passes *bool, comment string) error {
@@ -207,6 +212,13 @@ func TestService_Push_OneFailureDoesNotAbortTheBatch(t *testing.T) {
 	}
 	if result.Results[1].Status != MutationStatusProcessed || fakeChk.lastProjectID != "project-1" {
 		t.Fatalf("expected the checklist mutation to still succeed, got %+v", result.Results[1])
+	}
+	// The seeded items must round-trip to the client — without this, a
+	// checklist created fully offline has no way to learn its items' ids,
+	// since FillChecklistItem's item id is never resolved through
+	// ClientUUID mapping like every other entity reference is.
+	if len(result.Results[1].Items) != 1 || result.Results[1].Items[0].ID != "item-1" {
+		t.Fatalf("expected the checklist's seeded items to be returned, got %+v", result.Results[1].Items)
 	}
 }
 

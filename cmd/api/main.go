@@ -213,12 +213,25 @@ type checklistsSyncAdapter struct {
 	*checklists.Service
 }
 
-func (a checklistsSyncAdapter) CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (string, error) {
-	c, _, err := a.Service.CreateChecklist(ctx, userID, projectID, templateID, location)
+func (a checklistsSyncAdapter) CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (string, []sync.ChecklistItemResult, error) {
+	c, items, err := a.Service.CreateChecklist(ctx, userID, projectID, templateID, location)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return c.ID, nil
+
+	results := make([]sync.ChecklistItemResult, len(items))
+	for i, item := range items {
+		var templateItemID string
+		if item.ChecklistTemplateItemID != nil {
+			templateItemID = *item.ChecklistTemplateItemID
+		}
+		results[i] = sync.ChecklistItemResult{
+			ID:                      item.ID,
+			ChecklistTemplateItemID: templateItemID,
+			Concept:                 item.Concept,
+		}
+	}
+	return c.ID, results, nil
 }
 
 func (a checklistsSyncAdapter) FillChecklistItem(ctx context.Context, userID, checklistID, itemID string, passes *bool, comment string) error {

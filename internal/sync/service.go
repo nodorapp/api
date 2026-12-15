@@ -90,7 +90,7 @@ func (s *Service) applyMutation(ctx context.Context, userID string, m Mutation, 
 		}
 	}
 
-	serverID, uploadURL, err := s.dispatch(ctx, userID, m, idMap)
+	serverID, uploadURL, items, err := s.dispatch(ctx, userID, m, idMap)
 	if err != nil {
 		result.Status = MutationStatusFailed
 		result.Error = err.Error()
@@ -106,10 +106,11 @@ func (s *Service) applyMutation(ctx context.Context, userID string, m Mutation, 
 	result.Status = MutationStatusProcessed
 	result.ServerID = serverID
 	result.UploadURL = uploadURL
+	result.Items = items
 	return result
 }
 
-func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap map[string]string) (serverID, uploadURL string, err error) {
+func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap map[string]string) (serverID, uploadURL string, items []ChecklistItemResult, err error) {
 	switch m.EntityType {
 	case EntityTypeProject:
 		var p struct {
@@ -122,10 +123,10 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 			SurfaceArea      *float64        `json:"surface_area"`
 		}
 		if err := json.Unmarshal(m.Payload, &p); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
 		id, err := s.projects.CreateProject(ctx, userID, p.OrganizationID, p.Name, p.Address, p.Latitude, p.Longitude, p.InvestmentAmount, p.SurfaceArea)
-		return id, "", err
+		return id, "", nil, err
 
 	case EntityTypeObservation:
 		var o struct {
@@ -137,10 +138,10 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 			Longitude      *float64 `json:"longitude"`
 		}
 		if err := json.Unmarshal(m.Payload, &o); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
 		id, err := s.observations.CreateObservation(ctx, userID, resolveID(idMap, o.ProjectID), o.Kind, o.Comment, o.Classification, o.Latitude, o.Longitude)
-		return id, "", err
+		return id, "", nil, err
 
 	case EntityTypeDocument:
 		var d struct {
@@ -151,9 +152,10 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 			SizeBytes int64  `json:"size_bytes"`
 		}
 		if err := json.Unmarshal(m.Payload, &d); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
-		return s.documents.CreateDocument(ctx, userID, resolveID(idMap, d.ProjectID), d.Title, d.Category, d.MimeType, d.SizeBytes)
+		id, uploadURL, err := s.documents.CreateDocument(ctx, userID, resolveID(idMap, d.ProjectID), d.Title, d.Category, d.MimeType, d.SizeBytes)
+		return id, uploadURL, nil, err
 
 	case EntityTypeChecklist:
 		var c struct {
@@ -162,10 +164,10 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 			Location            string `json:"location"`
 		}
 		if err := json.Unmarshal(m.Payload, &c); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
-		id, err := s.checklists.CreateChecklist(ctx, userID, resolveID(idMap, c.ProjectID), c.ChecklistTemplateID, c.Location)
-		return id, "", err
+		id, items, err := s.checklists.CreateChecklist(ctx, userID, resolveID(idMap, c.ProjectID), c.ChecklistTemplateID, c.Location)
+		return id, "", items, err
 
 	case EntityTypeChecklistItemFill:
 		var f struct {
@@ -175,22 +177,22 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 			Comment     string `json:"comment"`
 		}
 		if err := json.Unmarshal(m.Payload, &f); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
 		checklistID := resolveID(idMap, f.ChecklistID)
 		err := s.checklists.FillChecklistItem(ctx, userID, checklistID, f.ItemID, f.Passes, f.Comment)
-		return checklistID, "", err
+		return checklistID, "", nil, err
 
 	case EntityTypeChecklistFinish:
 		var fin struct {
 			ChecklistID string `json:"checklist_id"`
 		}
 		if err := json.Unmarshal(m.Payload, &fin); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
 		checklistID := resolveID(idMap, fin.ChecklistID)
 		err := s.checklists.FinishChecklist(ctx, userID, checklistID)
-		return checklistID, "", err
+		return checklistID, "", nil, err
 
 	case EntityTypeMinute:
 		var mi struct {
@@ -200,13 +202,13 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 			Participants []ParticipantInput `json:"participants"`
 		}
 		if err := json.Unmarshal(m.Payload, &mi); err != nil {
-			return "", "", ErrInvalidPayload
+			return "", "", nil, ErrInvalidPayload
 		}
 		id, err := s.minutes.CreateMinute(ctx, userID, resolveID(idMap, mi.ProjectID), mi.Topic, mi.Points, mi.Participants)
-		return id, "", err
+		return id, "", nil, err
 
 	default:
-		return "", "", ErrUnknownEntityType
+		return "", "", nil, ErrUnknownEntityType
 	}
 }
 

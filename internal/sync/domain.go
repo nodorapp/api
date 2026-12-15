@@ -54,8 +54,24 @@ type MutationResult struct {
 	EntityType string `json:"entity_type"`
 	ServerID   string `json:"server_id,omitempty"`
 	UploadURL  string `json:"upload_url,omitempty"` // set only for a "document" mutation
-	Status     string `json:"status"`
-	Error      string `json:"error,omitempty"`
+	// Items is set only for a "checklist" mutation: the items the server
+	// seeded from the template, so a checklist created fully offline can
+	// still queue "checklist_item_fill" mutations against them — without
+	// this, the client would have no way to learn their ids at all, since
+	// FillChecklistItem's ItemID (unlike every other entity reference in
+	// this protocol) is never resolved through ClientUUID mapping.
+	Items  []ChecklistItemResult `json:"items,omitempty"`
+	Status string                `json:"status"`
+	Error  string                `json:"error,omitempty"`
+}
+
+// ChecklistItemResult is one item seeded when a checklist is created from
+// a template — enough for the client to fill it (its id) and to display
+// it (its concept) without needing the template itself cached locally.
+type ChecklistItemResult struct {
+	ID                      string `json:"id"`
+	ChecklistTemplateItemID string `json:"checklist_template_item_id,omitempty"`
+	Concept                 string `json:"concept"`
 }
 
 type PushResult struct {

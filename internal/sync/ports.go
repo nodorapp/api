@@ -23,7 +23,7 @@ type DocumentCreator interface {
 }
 
 type ChecklistCreator interface {
-	CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (id string, err error)
+	CreateChecklist(ctx context.Context, userID, projectID, templateID, location string) (id string, items []ChecklistItemResult, err error)
 	FillChecklistItem(ctx context.Context, userID, checklistID, itemID string, passes *bool, comment string) error
 	FinishChecklist(ctx context.Context, userID, checklistID string) error
 }
