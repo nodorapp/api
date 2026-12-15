@@ -55,6 +55,10 @@ type CheckoutSessionParams struct {
 type Repository interface {
 	ListActivePlans(ctx context.Context) ([]Plan, error)
 	FindPlanByID(ctx context.Context, planID string) (Plan, error)
+	// FindPlanBySlug resolves a plan by its well-known slug (e.g. "free")
+	// so callers don't hardcode a plan UUID — same idiom as
+	// organizations.Repository.FindSystemRoleID.
+	FindPlanBySlug(ctx context.Context, slug string) (Plan, error)
 	FindPlanFeature(ctx context.Context, planID, featureKey string) (PlanFeature, error)
 
 	FindSubscriptionByOrganization(ctx context.Context, organizationID string) (Subscription, error)

@@ -53,6 +53,15 @@ func (f *fakeRepository) FindPlanByID(ctx context.Context, planID string) (Plan,
 	return p, nil
 }
 
+func (f *fakeRepository) FindPlanBySlug(ctx context.Context, slug string) (Plan, error) {
+	for _, p := range f.plans {
+		if p.Slug == slug {
+			return p, nil
+		}
+	}
+	return Plan{}, ErrPlanNotFound
+}
+
 func (f *fakeRepository) FindPlanFeature(ctx context.Context, planID, featureKey string) (PlanFeature, error) {
 	feat, ok := f.planFeatures[planID+"|"+featureKey]
 	if !ok {

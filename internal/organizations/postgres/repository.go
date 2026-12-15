@@ -245,6 +245,16 @@ func (r *Repository) UpdateUserProfile(ctx context.Context, userID, displayName,
 	return p, nil
 }
 
+func (r *Repository) SetCurrentOrganization(ctx context.Context, userID, organizationID string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET current_organization_id = $2::uuid WHERE id = $1::uuid AND deleted_at IS NULL
+	`, userID, organizationID)
+	if err != nil {
+		return fmt.Errorf("setting current organization: %w", err)
+	}
+	return nil
+}
+
 func (r *Repository) FindSystemRoleID(ctx context.Context, scope, name string) (string, error) {
 	var id string
 	err := r.pool.QueryRow(ctx, `

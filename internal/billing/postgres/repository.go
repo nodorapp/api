@@ -68,6 +68,18 @@ func (r *Repository) FindPlanByID(ctx context.Context, planID string) (billing.P
 	return p, nil
 }
 
+func (r *Repository) FindPlanBySlug(ctx context.Context, slug string) (billing.Plan, error) {
+	row := r.pool.QueryRow(ctx, `SELECT `+planColumns+` FROM plans WHERE slug = $1`, slug)
+	p, err := scanPlan(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return billing.Plan{}, billing.ErrPlanNotFound
+		}
+		return billing.Plan{}, fmt.Errorf("finding plan by slug: %w", err)
+	}
+	return p, nil
+}
+
 func (r *Repository) FindPlanFeature(ctx context.Context, planID, featureKey string) (billing.PlanFeature, error) {
 	var f billing.PlanFeature
 	err := r.pool.QueryRow(ctx, `

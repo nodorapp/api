@@ -35,6 +35,26 @@ func (s *Service) CreateOrganization(ctx context.Context, creatorUserID, name, t
 	return s.repo.CreateOrganizationWithOwner(ctx, creatorUserID, name, taxID)
 }
 
+// ProvisionDefaultOrganization creates a brand-new user's very first
+// organization and lands them on it in one step (sessions.Service.Login,
+// on first-ever login) — this module's own CreateOrganization plus
+// SetCurrentOrganization, composed for that one caller. Deliberately
+// stays within this module's own dependencies (repo + permissions):
+// seeding the new organization's subscription is a separate call the
+// caller makes itself (billing.Service.SeedFreeSubscription), since
+// billing already depends on this module and the reverse dependency
+// would be circular.
+func (s *Service) ProvisionDefaultOrganization(ctx context.Context, userID, organizationName string) (organizationID string, err error) {
+	org, err := s.CreateOrganization(ctx, userID, organizationName, "")
+	if err != nil {
+		return "", err
+	}
+	if err := s.repo.SetCurrentOrganization(ctx, userID, org.ID); err != nil {
+		return "", fmt.Errorf("setting current organization: %w", err)
+	}
+	return org.ID, nil
+}
+
 func (s *Service) GetOrganization(ctx context.Context, userID, organizationID string) (Organization, error) {
 	if _, err := s.repo.FindMembership(ctx, organizationID, userID); err != nil {
 		return Organization{}, err

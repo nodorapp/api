@@ -143,6 +143,14 @@ func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayN
 	return p, nil
 }
 
+func (f *fakeRepository) SetCurrentOrganization(ctx context.Context, userID, organizationID string) error {
+	p := f.profiles[userID]
+	p.ID = userID
+	p.CurrentOrganizationID = organizationID
+	f.profiles[userID] = p
+	return nil
+}
+
 func (f *fakeRepository) FindSystemRoleID(ctx context.Context, scope, name string) (string, error) {
 	id, ok := f.systemRoleIDs[scope+"|"+name]
 	if !ok {

@@ -27,6 +27,12 @@ type Repository interface {
 	FindUserProfile(ctx context.Context, userID string) (UserProfile, error)
 	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error)
 
+	// SetCurrentOrganization sets current_organization_id alone — narrower
+	// than UpdateUserProfile's full-profile overwrite, for system-driven
+	// flows (ProvisionDefaultOrganization) that must not touch
+	// display_name/phone/avatar_url.
+	SetCurrentOrganization(ctx context.Context, userID, organizationID string) error
+
 	// FindSystemRoleID looks up a system role's id by scope and name (e.g.
 	// the organization-scoped "owner" role seeded by the schema
 	// migration), so callers don't hardcode a role UUID.

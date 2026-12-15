@@ -34,15 +34,15 @@ func (f *fakeRepository) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, f.nextSeq)
 }
 
-func (f *fakeRepository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, error) {
+func (f *fakeRepository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, bool, error) {
 	if id, ok := f.usersByFirebaseUID[firebaseUID]; ok {
 		f.usersAvatarURL[id] = avatarURL
-		return id, nil
+		return id, false, nil
 	}
 	id := f.nextID("user")
 	f.usersByFirebaseUID[firebaseUID] = id
 	f.usersAvatarURL[id] = avatarURL
-	return id, nil
+	return id, true, nil
 }
 
 func (f *fakeRepository) CreateSession(ctx context.Context, s NewSession) (Session, error) {
@@ -145,9 +145,63 @@ func (fakeAccessTokenIssuer) Issue(userID string) (string, error) {
 	return "access-for-" + userID, nil
 }
 
+// fakeOrganizationProvisioner records every call so a test can assert
+// Login's auto-provisioning path ran (and only on signup, never on a
+// returning user's re-login).
+type fakeOrganizationProvisioner struct {
+	calls   []string // userID|organizationName per call
+	nextSeq int
+}
+
+func (f *fakeOrganizationProvisioner) ProvisionDefaultOrganization(ctx context.Context, userID, organizationName string) (string, error) {
+	f.nextSeq++
+	f.calls = append(f.calls, userID+"|"+organizationName)
+	return fmt.Sprintf("org-%d", f.nextSeq), nil
+}
+
+// fakeSubscriptionSeeder records which organization ids it was asked to
+// seed a subscription for.
+type fakeSubscriptionSeeder struct {
+	seededOrganizationIDs []string
+}
+
+func (f *fakeSubscriptionSeeder) SeedFreeSubscription(ctx context.Context, organizationID string) error {
+	f.seededOrganizationIDs = append(f.seededOrganizationIDs, organizationID)
+	return nil
+}
+
+func TestService_Login_ProvisionsDefaultOrganizationOnSignupOnly(t *testing.T) {
+	repo := newFakeRepository()
+	orgs := &fakeOrganizationProvisioner{}
+	subs := &fakeSubscriptionSeeder{}
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{}, orgs, subs)
+
+	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
+		t.Fatalf("first Login (signup): %v", err)
+	}
+	if len(orgs.calls) != 1 {
+		t.Fatalf("expected ProvisionDefaultOrganization called once on signup, got %d calls: %v", len(orgs.calls), orgs.calls)
+	}
+	if len(subs.seededOrganizationIDs) != 1 || subs.seededOrganizationIDs[0] != "org-1" {
+		t.Fatalf("expected SeedFreeSubscription called once for org-1, got %v", subs.seededOrganizationIDs)
+	}
+
+	// Re-login on the same account (second device) must not provision a
+	// second organization — only a brand-new user gets one.
+	if _, err := svc.Login(context.Background(), "tok", "device-2", "iPhone", "ios", ""); err != nil {
+		t.Fatalf("second Login (re-login): %v", err)
+	}
+	if len(orgs.calls) != 1 {
+		t.Errorf("re-login must not provision another organization, got %d calls: %v", len(orgs.calls), orgs.calls)
+	}
+	if len(subs.seededOrganizationIDs) != 1 {
+		t.Errorf("re-login must not seed another subscription, got %v", subs.seededOrganizationIDs)
+	}
+}
+
 func TestService_Login_CreatesUserAndSession(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	result, err := svc.Login(context.Background(), "irrelevant-raw-token", "device-1", "Pixel", "android", "1.2.3.4")
 	if err != nil {
@@ -165,7 +219,7 @@ func TestService_Login_CreatesUserAndSession(t *testing.T) {
 func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 	repo := newFakeRepository()
 	identity := FirebaseIdentity{UID: "fb-1", Email: "a@example.com", Picture: "https://example.com/first.jpg"}
-	svc := NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("Login: %v", err)
@@ -180,7 +234,7 @@ func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 	// changed it) — the stored avatar must follow, not stay stuck at
 	// whatever it was on first login.
 	identity.Picture = "https://example.com/updated.jpg"
-	svc = NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{})
+	svc = NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("second Login: %v", err)
 	}
@@ -192,7 +246,7 @@ func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 
 func TestService_Login_SameDeviceReusesSession(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("first Login: %v", err)
@@ -208,7 +262,7 @@ func TestService_Login_SameDeviceReusesSession(t *testing.T) {
 
 func TestService_Login_NewDeviceAddsSession(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("Login device-1: %v", err)
@@ -224,7 +278,7 @@ func TestService_Login_NewDeviceAddsSession(t *testing.T) {
 
 func TestService_Login_RejectsInvalidFirebaseToken(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{err: errors.New("bad signature")}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{err: errors.New("bad signature")}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	_, err := svc.Login(context.Background(), "tok", "device-1", "", "", "")
 	if !errors.Is(err, ErrInvalidFirebaseToken) {
@@ -234,7 +288,7 @@ func TestService_Login_RejectsInvalidFirebaseToken(t *testing.T) {
 
 func TestService_Refresh_RotatesTokenAndRejectsOldOne(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	login, err := svc.Login(context.Background(), "tok", "device-1", "", "", "")
 	if err != nil {
@@ -262,7 +316,7 @@ func TestService_Refresh_RotatesTokenAndRejectsOldOne(t *testing.T) {
 
 func TestService_RevokeSession_ForbidsOtherUsers(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-owner"}}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-owner"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	login, err := svc.Login(context.Background(), "tok", "device-1", "", "", "")
 	if err != nil {
@@ -282,7 +336,7 @@ func TestService_RevokeSession_ForbidsOtherUsers(t *testing.T) {
 
 func TestService_RevokeSession_RevokingOneDeviceKeepsOthers(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{})
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeSubscriptionSeeder{})
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "", "", ""); err != nil {
 		t.Fatalf("Login device-1: %v", err)

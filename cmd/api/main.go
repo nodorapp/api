@@ -85,12 +85,6 @@ func main() {
 	firebaseVerifier := auth.NewFirebaseVerifier(cfg.FirebaseProjectID)
 	accessTokens := auth.NewAccessTokenIssuer(cfg.AuthJWTSecret)
 
-	sessionsService := sessions.NewService(
-		sessionspg.NewRepository(pool),
-		firebaseVerifierAdapter{firebaseVerifier},
-		accessTokens,
-	)
-
 	rbacService := rbac.NewService(rbacpg.NewRepository(pool))
 	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService)
 	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService)
@@ -100,6 +94,17 @@ func main() {
 
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
 	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, stripeClient, stripeClient, cfg.APIBaseURL)
+
+	// Built after orgsService/billingService: a brand-new user's first
+	// login provisions their starting organization and free subscription
+	// (sessions.Service.Login), so sessions depends on both of them here.
+	sessionsService := sessions.NewService(
+		sessionspg.NewRepository(pool),
+		firebaseVerifierAdapter{firebaseVerifier},
+		accessTokens,
+		orgsService,
+		billingService,
+	)
 
 	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService, billingService)
 	minutesService := minutes.NewService(minutespg.NewRepository(pool), rbacService, projectsService)

@@ -14,15 +14,35 @@ type AccessTokenIssuer interface {
 	Issue(userID string) (string, error)
 }
 
+// OrganizationProvisioner creates a brand-new user's starting
+// organization and lands them on it, so signing up and having a working
+// organization happen together — there is no other path to one in the
+// mobile client today (no "create organization" or "accept invite" UI;
+// see plan.md's Fase 8 polish gap). Implemented by organizations.Service.
+type OrganizationProvisioner interface {
+	// ProvisionDefaultOrganization creates organizationName owned by
+	// userID and sets it as that user's current_organization_id (ADR-0037)
+	// in one step, returning its id.
+	ProvisionDefaultOrganization(ctx context.Context, userID, organizationName string) (organizationID string, err error)
+}
+
+// SubscriptionSeeder gives a newly provisioned organization a starting
+// subscription so entitlement checks never see one with zero subscription
+// rows. Implemented by billing.Service.
+type SubscriptionSeeder interface {
+	SeedFreeSubscription(ctx context.Context, organizationID string) error
+}
+
 // Repository persists sessions, device push tokens, and the minimal user
 // record a session is attached to. Implemented by internal/sessions/postgres.
 type Repository interface {
 	// FindOrCreateUserByFirebaseUID returns the internal user id for a
-	// Firebase UID, creating a minimal users row on first login. Full user
-	// profile management (beyond this bootstrap row) belongs to the
-	// organizations module (Phase 3) — this only creates enough of a user
-	// to attach a session to.
-	FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, err error)
+	// Firebase UID, creating a minimal users row on first login (wasCreated
+	// reports which it did, so Login knows whether to provision a starting
+	// organization). Full user profile management (beyond this bootstrap
+	// row) belongs to the organizations module (Phase 3) — this only
+	// creates enough of a user to attach a session to.
+	FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, wasCreated bool, err error)
 
 	CreateSession(ctx context.Context, s NewSession) (Session, error)
 	FindActiveSessionByRefreshHash(ctx context.Context, refreshHash string) (Session, error)

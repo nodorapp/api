@@ -31,19 +31,21 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 
 // FindOrCreateUserByFirebaseUID upserts a minimal users row for a Firebase
 // UID. See the Repository interface doc in internal/sessions/ports.go for
-// why this stays minimal.
-func (r *Repository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, error) {
-	var userID string
-	err := r.pool.QueryRow(ctx, `
+// why this stays minimal. wasCreated is read off `xmax = 0`, Postgres's
+// usual tell for "this row came from the INSERT branch, not the ON
+// CONFLICT UPDATE one" — there's no separate SELECT-then-INSERT race to
+// get this from otherwise.
+func (r *Repository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, wasCreated bool, err error) {
+	err = r.pool.QueryRow(ctx, `
 		INSERT INTO users (firebase_uid, email, display_name, avatar_url, last_login_at)
 		VALUES ($1, $2, $3, nullif($4, ''), now())
 		ON CONFLICT (firebase_uid) DO UPDATE SET avatar_url = nullif($4, ''), last_login_at = now()
-		RETURNING id::text
-	`, firebaseUID, email, displayName, avatarURL).Scan(&userID)
+		RETURNING id::text, (xmax = 0)
+	`, firebaseUID, email, displayName, avatarURL).Scan(&userID, &wasCreated)
 	if err != nil {
-		return "", fmt.Errorf("upserting user: %w", err)
+		return "", false, fmt.Errorf("upserting user: %w", err)
 	}
-	return userID, nil
+	return userID, wasCreated, nil
 }
 
 // CreateSession creates a new session for a device, or refreshes it in

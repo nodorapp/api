@@ -44,6 +44,35 @@ func (s *Service) ListPlans(ctx context.Context) ([]Plan, error) {
 	return s.repo.ListActivePlans(ctx)
 }
 
+// freePlanSlug is the plan every organization starts on (seeded by
+// migration 00004) until its owner upgrades via Stripe Checkout.
+const freePlanSlug = "free"
+
+// SeedFreeSubscription gives organizationID a subscription to the
+// platform's free plan — called right after an organization is created
+// (organizations.Service.ProvisionDefaultOrganization, on a user's first
+// login) so CheckEntitlement never sees an organization with zero
+// subscription rows (previously only Stripe checkout completion ever
+// created one, leaving every other organization permanently unable to
+// pass an entitlement check). Goes through UpsertSubscription, not a bare
+// insert, so the plan's usage_counters baseline gets seeded the same way
+// any other plan change does.
+func (s *Service) SeedFreeSubscription(ctx context.Context, organizationID string) error {
+	plan, err := s.repo.FindPlanBySlug(ctx, freePlanSlug)
+	if err != nil {
+		return fmt.Errorf("finding free plan: %w", err)
+	}
+	_, err = s.repo.UpsertSubscription(ctx, Subscription{
+		OrganizationID: organizationID,
+		PlanID:         plan.ID,
+		Status:         SubscriptionStatusActive,
+	})
+	if err != nil {
+		return fmt.Errorf("upserting free subscription: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) GetSubscription(ctx context.Context, userID, organizationID string) (Subscription, error) {
 	isMember, err := s.orgMembers.IsOrgMember(ctx, userID, organizationID)
 	if err != nil {

@@ -16,13 +16,18 @@ import (
 // adapter, so it can be tested against fakes instead of real Postgres,
 // Firebase, or the JWT signer.
 type Service struct {
-	repo     Repository
-	firebase FirebaseVerifier
-	tokens   AccessTokenIssuer
+	repo          Repository
+	firebase      FirebaseVerifier
+	tokens        AccessTokenIssuer
+	organizations OrganizationProvisioner
+	subscriptions SubscriptionSeeder
 }
 
-func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer) *Service {
-	return &Service{repo: repo, firebase: firebase, tokens: tokens}
+func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder) *Service {
+	return &Service{
+		repo: repo, firebase: firebase, tokens: tokens,
+		organizations: organizations, subscriptions: subscriptions,
+	}
 }
 
 // Login exchanges a Firebase ID token for the backend's own access token
@@ -41,9 +46,23 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		displayName = identity.Email
 	}
 
-	userID, err := s.repo.FindOrCreateUserByFirebaseUID(ctx, identity.UID, identity.Email, displayName, identity.Picture)
+	userID, wasCreated, err := s.repo.FindOrCreateUserByFirebaseUID(ctx, identity.UID, identity.Email, displayName, identity.Picture)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("finding or creating user: %w", err)
+	}
+
+	// First-ever login for this account: there is no other path to an
+	// organization in the mobile client today (no "create organization"
+	// or "accept invite" UI), so without this a new user would sign up
+	// straight into a permanently disabled Home screen.
+	if wasCreated {
+		organizationID, err := s.organizations.ProvisionDefaultOrganization(ctx, userID, displayName+"'s organization")
+		if err != nil {
+			return LoginResult{}, fmt.Errorf("provisioning default organization: %w", err)
+		}
+		if err := s.subscriptions.SeedFreeSubscription(ctx, organizationID); err != nil {
+			return LoginResult{}, fmt.Errorf("seeding free subscription: %w", err)
+		}
 	}
 
 	refreshToken, refreshHash, err := newRefreshToken()
