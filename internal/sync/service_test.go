@@ -278,3 +278,42 @@ func TestService_Pull_EmptyScopeReturnsCursorUnchanged(t *testing.T) {
 		t.Fatalf("expected an empty page with cursor unchanged, got %+v", page)
 	}
 }
+
+// Entity and PullPage used to have no json tags at all, so GET
+// /sync/pull actually serialized as {"Entities":[{"EntityType":...}]}
+// — PascalCase, inconsistent with every other response in this API
+// (and silently unparseable by a client expecting snake_case). A plain
+// round trip through sync.Entity/PullPage wouldn't have caught this,
+// since unmarshaling back into the same untagged struct works
+// regardless of tags; this asserts the raw wire bytes directly.
+func TestPullPage_MarshalsWithSnakeCaseFields(t *testing.T) {
+	page := PullPage{
+		Entities: []Entity{
+			{EntityType: EntityTypeProject, ID: "project-1", SyncSeq: 7, Payload: json.RawMessage(`{"name":"Site A"}`)},
+		},
+		NextCursor: 7,
+	}
+
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if _, ok := decoded["next_cursor"]; !ok {
+		t.Fatalf("expected a next_cursor field, got %s", raw)
+	}
+	entities, ok := decoded["entities"].([]any)
+	if !ok || len(entities) != 1 {
+		t.Fatalf("expected an entities field with one entry, got %s", raw)
+	}
+	entity := entities[0].(map[string]any)
+	for _, field := range []string{"entity_type", "id", "sync_seq", "payload"} {
+		if _, ok := entity[field]; !ok {
+			t.Fatalf("expected entity field %q, got %s", field, raw)
+		}
+	}
+}

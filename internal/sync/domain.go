@@ -99,13 +99,13 @@ type ParticipantInput struct {
 // the server's monotonic SyncSeq — the client's next cursor is simply
 // the highest SyncSeq it has seen.
 type Entity struct {
-	EntityType string
-	ID         string
-	SyncSeq    int64
-	Payload    json.RawMessage
+	EntityType string          `json:"entity_type"`
+	ID         string          `json:"id"`
+	SyncSeq    int64           `json:"sync_seq"`
+	Payload    json.RawMessage `json:"payload"`
 }
 
 type PullPage struct {
-	Entities   []Entity
-	NextCursor int64
+	Entities   []Entity `json:"entities"`
+	NextCursor int64    `json:"next_cursor"`
 }
