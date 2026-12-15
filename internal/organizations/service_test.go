@@ -130,8 +130,15 @@ func (f *fakeRepository) FindUserProfile(ctx context.Context, userID string) (Us
 	return p, nil
 }
 
-func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (UserProfile, error) {
-	p := UserProfile{ID: userID, Email: userID + "@example.com", DisplayName: displayName, Phone: phone, AvatarURL: avatarURL}
+func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error) {
+	p := UserProfile{
+		ID:                    userID,
+		Email:                 userID + "@example.com",
+		DisplayName:           displayName,
+		Phone:                 phone,
+		AvatarURL:             avatarURL,
+		CurrentOrganizationID: currentOrganizationID,
+	}
 	f.profiles[userID] = p
 	return p, nil
 }
@@ -256,6 +263,30 @@ type fakePermissionChecker struct {
 
 func (f fakePermissionChecker) CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error) {
 	return f.granted[userID+"|"+organizationID+"|"+permissionKey], nil
+}
+
+// current_organization_id is session-landing convenience only (ADR-0037),
+// never consulted for authorization — this just checks GetMyProfile and
+// UpdateMyProfile round-trip it like any other profile field.
+func TestService_UpdateMyProfile_RoundTripsCurrentOrganizationID(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{})
+
+	updated, err := svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", "org-1")
+	if err != nil {
+		t.Fatalf("UpdateMyProfile: %v", err)
+	}
+	if updated.CurrentOrganizationID != "org-1" {
+		t.Errorf("CurrentOrganizationID = %q, want %q", updated.CurrentOrganizationID, "org-1")
+	}
+
+	fetched, err := svc.GetMyProfile(context.Background(), "user-1")
+	if err != nil {
+		t.Fatalf("GetMyProfile: %v", err)
+	}
+	if fetched.CurrentOrganizationID != "org-1" {
+		t.Errorf("GetMyProfile CurrentOrganizationID = %q, want %q", fetched.CurrentOrganizationID, "org-1")
+	}
 }
 
 func TestService_CreateOrganization_CreatorBecomesOwner(t *testing.T) {

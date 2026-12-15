@@ -25,7 +25,7 @@ type Repository interface {
 	DeleteMembership(ctx context.Context, organizationID, userID string) error
 
 	FindUserProfile(ctx context.Context, userID string) (UserProfile, error)
-	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (UserProfile, error)
+	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error)
 
 	// FindSystemRoleID looks up a system role's id by scope and name (e.g.
 	// the organization-scoped "owner" role seeded by the schema

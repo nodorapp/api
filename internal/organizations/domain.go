@@ -26,11 +26,12 @@ type Membership struct {
 }
 
 type UserProfile struct {
-	ID          string
-	Email       string
-	DisplayName string
-	Phone       string
-	AvatarURL   string
+	ID                    string
+	Email                 string
+	DisplayName           string
+	Phone                 string
+	AvatarURL             string
+	CurrentOrganizationID string
 }
 
 // ProjectScope is one project-level role grant bundled into an invite

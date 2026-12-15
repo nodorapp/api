@@ -213,9 +213,10 @@ func (r *Repository) DeleteMembership(ctx context.Context, organizationID, userI
 func (r *Repository) FindUserProfile(ctx context.Context, userID string) (organizations.UserProfile, error) {
 	var p organizations.UserProfile
 	err := r.pool.QueryRow(ctx, `
-		SELECT id::text, email, display_name, coalesce(phone, ''), coalesce(avatar_url, '')
+		SELECT id::text, email, display_name, coalesce(phone, ''), coalesce(avatar_url, ''),
+			coalesce(current_organization_id::text, '')
 		FROM users WHERE id = $1::uuid AND deleted_at IS NULL
-	`, userID).Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL)
+	`, userID).Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL, &p.CurrentOrganizationID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return organizations.UserProfile{}, organizations.ErrUserNotFound
@@ -225,13 +226,16 @@ func (r *Repository) FindUserProfile(ctx context.Context, userID string) (organi
 	return p, nil
 }
 
-func (r *Repository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (organizations.UserProfile, error) {
+func (r *Repository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (organizations.UserProfile, error) {
 	var p organizations.UserProfile
 	err := r.pool.QueryRow(ctx, `
-		UPDATE users SET display_name = $2, phone = nullif($3, ''), avatar_url = nullif($4, '')
+		UPDATE users SET display_name = $2, phone = nullif($3, ''), avatar_url = nullif($4, ''),
+			current_organization_id = nullif($5, '')::uuid
 		WHERE id = $1::uuid AND deleted_at IS NULL
-		RETURNING id::text, email, display_name, coalesce(phone, ''), coalesce(avatar_url, '')
-	`, userID, displayName, phone, avatarURL).Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL)
+		RETURNING id::text, email, display_name, coalesce(phone, ''), coalesce(avatar_url, ''),
+			coalesce(current_organization_id::text, '')
+	`, userID, displayName, phone, avatarURL, currentOrganizationID).
+		Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL, &p.CurrentOrganizationID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return organizations.UserProfile{}, organizations.ErrUserNotFound

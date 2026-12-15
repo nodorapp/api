@@ -129,8 +129,13 @@ func (s *Service) GetMyProfile(ctx context.Context, userID string) (UserProfile,
 	return s.repo.FindUserProfile(ctx, userID)
 }
 
-func (s *Service) UpdateMyProfile(ctx context.Context, userID, displayName, phone, avatarURL string) (UserProfile, error) {
-	return s.repo.UpdateUserProfile(ctx, userID, displayName, phone, avatarURL)
+// UpdateMyProfile updates the caller's own profile, including
+// current_organization_id — purely session-landing convenience (ADR-0037),
+// never consulted for authorization, which every request still does
+// per-call against the organization/project id named explicitly in its
+// path.
+func (s *Service) UpdateMyProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error) {
+	return s.repo.UpdateUserProfile(ctx, userID, displayName, phone, avatarURL, currentOrganizationID)
 }
 
 // CreateInvite requires 'member.invite'. The token is a high-entropy

@@ -51,15 +51,23 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 // --- profile ---
 
 type profileResponse struct {
-	ID          string `json:"id"`
-	Email       string `json:"email"`
-	DisplayName string `json:"display_name"`
-	Phone       string `json:"phone"`
-	AvatarURL   string `json:"avatar_url"`
+	ID                    string `json:"id"`
+	Email                 string `json:"email"`
+	DisplayName           string `json:"display_name"`
+	Phone                 string `json:"phone"`
+	AvatarURL             string `json:"avatar_url"`
+	CurrentOrganizationID string `json:"current_organization_id"`
 }
 
 func toProfileResponse(p organizations.UserProfile) profileResponse {
-	return profileResponse{ID: p.ID, Email: p.Email, DisplayName: p.DisplayName, Phone: p.Phone, AvatarURL: p.AvatarURL}
+	return profileResponse{
+		ID:                    p.ID,
+		Email:                 p.Email,
+		DisplayName:           p.DisplayName,
+		Phone:                 p.Phone,
+		AvatarURL:             p.AvatarURL,
+		CurrentOrganizationID: p.CurrentOrganizationID,
+	}
 }
 
 func (h *Handlers) getMyProfile(w http.ResponseWriter, r *http.Request) {
@@ -72,9 +80,10 @@ func (h *Handlers) getMyProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateProfileRequest struct {
-	DisplayName string `json:"display_name"`
-	Phone       string `json:"phone"`
-	AvatarURL   string `json:"avatar_url"`
+	DisplayName           string `json:"display_name"`
+	Phone                 string `json:"phone"`
+	AvatarURL             string `json:"avatar_url"`
+	CurrentOrganizationID string `json:"current_organization_id"`
 }
 
 func (h *Handlers) updateMyProfile(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +93,14 @@ func (h *Handlers) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := h.service.UpdateMyProfile(r.Context(), auth.UserIDFromContext(r.Context()), req.DisplayName, req.Phone, req.AvatarURL)
+	profile, err := h.service.UpdateMyProfile(
+		r.Context(),
+		auth.UserIDFromContext(r.Context()),
+		req.DisplayName,
+		req.Phone,
+		req.AvatarURL,
+		req.CurrentOrganizationID,
+	)
 	if err != nil {
 		writeOrgError(w, err)
 		return
