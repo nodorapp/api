@@ -22,6 +22,14 @@ type Config struct {
 	SpacesSecret string
 	SpacesBucket string
 	SpacesRegion string
+
+	// SentryDSN is optional: an empty value leaves the Sentry SDK uninitialized
+	// (sentry.Init no-ops), so Sentry stays off until this is set.
+	SentryDSN string
+	// SentryEnvironment tags events with their environment and picks the
+	// tracing sample rate (main.go samples lower outside "production").
+	// Defaults to "development" when unset.
+	SentryEnvironment string
 }
 
 // Load reads the configuration from the process environment. DatabaseURL,
@@ -43,6 +51,12 @@ func Load() (Config, error) {
 		SpacesSecret:        os.Getenv("SPACES_SECRET"),
 		SpacesBucket:        os.Getenv("SPACES_BUCKET"),
 		SpacesRegion:        os.Getenv("SPACES_REGION"),
+		SentryDSN:           os.Getenv("SENTRY_DSN"),
+		SentryEnvironment:   os.Getenv("SENTRY_ENVIRONMENT"),
+	}
+
+	if cfg.SentryEnvironment == "" {
+		cfg.SentryEnvironment = "development"
 	}
 
 	if cfg.DatabaseURL == "" {

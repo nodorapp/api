@@ -14,6 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/getsentry/sentry-go"
+	sentryhttp "github.com/getsentry/sentry-go/http"
+	sentryslog "github.com/getsentry/sentry-go/slog"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
@@ -64,6 +67,35 @@ func main() {
 		logger.Error("config_load_failed", "error", err)
 		os.Exit(1)
 	}
+
+	// TracesSampleRate samples every trace outside production, so a dev or
+	// staging run always has one to inspect; production starts low to stay
+	// within quota.
+	tracesSampleRate := 1.0
+	if cfg.SentryEnvironment == "production" {
+		tracesSampleRate = 0.1
+	}
+	if err := sentry.Init(sentry.ClientOptions{
+		Dsn:              cfg.SentryDSN,
+		Environment:      cfg.SentryEnvironment,
+		EnableTracing:    true,
+		TracesSampleRate: tracesSampleRate,
+		// A panic recovered from a non-error value (a string, as a plain
+		// `panic("...")` gives) is otherwise reported with no stack trace at
+		// all — only a recovered error gets one unconditionally.
+		AttachStacktrace: true,
+	}); err != nil {
+		logger.Error("sentry_init_failed", "error", err)
+	}
+	defer sentry.Flush(2 * time.Second)
+
+	// Fan out structured logs to both stdout (ADR-0020) and Sentry Logs, so
+	// warnings and errors already logged with slog show up in Sentry too,
+	// correlated with their request's trace.
+	sentryLogHandler := sentryslog.Option{
+		LogLevel: []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError},
+	}.NewSentryHandler(context.Background())
+	logger = slog.New(slog.NewMultiHandler(slog.NewJSONHandler(os.Stdout, nil), sentryLogHandler))
 
 	connectCtx, cancelConnect := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelConnect()
@@ -128,7 +160,15 @@ func main() {
 	synchttp.NewHandlers(syncService).Register(mux, auth.RequireAuth(accessTokens))
 	ticketshttp.NewHandlers(ticketsService).Register(mux, auth.RequireAuth(accessTokens))
 
-	srv := httpserver.New(":8080", mux, logger)
+	// Repanic: true reports the panic to Sentry here, then lets it propagate
+	// to httpserver's own Recover middleware, which still owns the 500
+	// response and the structured log line — sentryhttp only adds reporting.
+	sentryHandler := sentryhttp.New(sentryhttp.Options{
+		Repanic:         true,
+		WaitForDelivery: false,
+		Timeout:         5 * time.Second,
+	})
+	srv := httpserver.New(":8080", sentryHandler.Handle(mux), logger)
 
 	go func() {
 		logger.Info("http_server_starting", "addr", srv.Addr)
