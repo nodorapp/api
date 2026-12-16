@@ -153,8 +153,17 @@ func (s *Service) GetMyProfile(ctx context.Context, userID string) (UserProfile,
 // current_organization_id — purely session-landing convenience (ADR-0037),
 // never consulted for authorization, which every request still does
 // per-call against the organization/project id named explicitly in its
-// path.
+// path. Still checked for membership here (same idiom as GetOrganization)
+// so a landing value can't be set to an organization the caller doesn't
+// actually belong to — not a security gap either way, since nothing reads
+// this field to authorize anything, but there's no reason to let it hold
+// garbage.
 func (s *Service) UpdateMyProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error) {
+	if currentOrganizationID != "" {
+		if _, err := s.repo.FindMembership(ctx, currentOrganizationID, userID); err != nil {
+			return UserProfile{}, err
+		}
+	}
 	return s.repo.UpdateUserProfile(ctx, userID, displayName, phone, avatarURL, currentOrganizationID)
 }
 

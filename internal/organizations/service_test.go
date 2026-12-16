@@ -275,25 +275,49 @@ func (f fakePermissionChecker) CheckOrgPermission(ctx context.Context, userID, o
 
 // current_organization_id is session-landing convenience only (ADR-0037),
 // never consulted for authorization — this just checks GetMyProfile and
-// UpdateMyProfile round-trip it like any other profile field.
+// UpdateMyProfile round-trip it like any other profile field, given the
+// caller actually belongs to the organization being set.
 func TestService_UpdateMyProfile_RoundTripsCurrentOrganizationID(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{})
 
-	updated, err := svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", "org-1")
+	org, err := repo.CreateOrganizationWithOwner(context.Background(), "user-1", "Acme", "")
+	if err != nil {
+		t.Fatalf("CreateOrganizationWithOwner: %v", err)
+	}
+
+	updated, err := svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", org.ID)
 	if err != nil {
 		t.Fatalf("UpdateMyProfile: %v", err)
 	}
-	if updated.CurrentOrganizationID != "org-1" {
-		t.Errorf("CurrentOrganizationID = %q, want %q", updated.CurrentOrganizationID, "org-1")
+	if updated.CurrentOrganizationID != org.ID {
+		t.Errorf("CurrentOrganizationID = %q, want %q", updated.CurrentOrganizationID, org.ID)
 	}
 
 	fetched, err := svc.GetMyProfile(context.Background(), "user-1")
 	if err != nil {
 		t.Fatalf("GetMyProfile: %v", err)
 	}
-	if fetched.CurrentOrganizationID != "org-1" {
-		t.Errorf("GetMyProfile CurrentOrganizationID = %q, want %q", fetched.CurrentOrganizationID, "org-1")
+	if fetched.CurrentOrganizationID != org.ID {
+		t.Errorf("GetMyProfile CurrentOrganizationID = %q, want %q", fetched.CurrentOrganizationID, org.ID)
+	}
+}
+
+// Not a security boundary (ADR-0037 again — nothing authorizes against
+// this field), but there's no reason to let it hold an organization id
+// the caller has no membership row for.
+func TestService_UpdateMyProfile_RejectsOrganizationCallerIsNotMemberOf(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{})
+
+	org, err := repo.CreateOrganizationWithOwner(context.Background(), "user-2", "Someone Else's Org", "")
+	if err != nil {
+		t.Fatalf("CreateOrganizationWithOwner: %v", err)
+	}
+
+	_, err = svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", org.ID)
+	if !errors.Is(err, ErrNotAMember) {
+		t.Fatalf("UpdateMyProfile error = %v, want ErrNotAMember", err)
 	}
 }
 
