@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 // fakeRepository is an in-memory Repository used to test Service's
@@ -56,6 +57,20 @@ func (f *fakeRepository) UpdateProject(ctx context.Context, projectID string, p 
 	p.OrganizationID = existing.OrganizationID
 	f.projects[projectID] = p
 	return p, nil
+}
+
+func (f *fakeRepository) ConfirmLocation(ctx context.Context, projectID string, latitude, longitude float64, recordedBy string) (Project, error) {
+	existing, ok := f.projects[projectID]
+	if !ok {
+		return Project{}, ErrProjectNotFound
+	}
+	existing.Latitude = &latitude
+	existing.Longitude = &longitude
+	existing.LocationRecordedBy = &recordedBy
+	now := time.Now()
+	existing.LocationRecordedAt = &now
+	f.projects[projectID] = existing
+	return existing, nil
 }
 
 func (f *fakeRepository) SoftDeleteProject(ctx context.Context, projectID string) error {
@@ -425,5 +440,57 @@ func TestService_IsProjectMember(t *testing.T) {
 	}
 	if isMember {
 		t.Error("a user with no membership row should not be reported as a member")
+	}
+}
+
+func TestService_ConfirmLocation_RequiresConfirmLocationPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+
+	_, err := svc.ConfirmLocation(context.Background(), "field-worker", p.ID, 1.5, 2.5)
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("ConfirmLocation error = %v, want ErrPermissionDenied", err)
+	}
+
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"field-worker|" + p.ID + "|project.confirm_location": true,
+	}}
+	updated, err := svc.ConfirmLocation(context.Background(), "field-worker", p.ID, 1.5, 2.5)
+	if err != nil {
+		t.Fatalf("ConfirmLocation: %v", err)
+	}
+	if updated.Latitude == nil || *updated.Latitude != 1.5 {
+		t.Errorf("Latitude = %v, want 1.5", updated.Latitude)
+	}
+	if updated.LocationRecordedBy == nil || *updated.LocationRecordedBy != "field-worker" {
+		t.Errorf("LocationRecordedBy = %v, want field-worker", updated.LocationRecordedBy)
+	}
+	if updated.LocationRecordedAt == nil {
+		t.Error("LocationRecordedAt should be set")
+	}
+}
+
+func TestService_AddProgressSnapshot_RequiresLogProgressPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+
+	// project.update alone (the manager-only gate this used to share) is
+	// deliberately not enough anymore.
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.update": true,
+	}}
+	_, err := svc.AddProgressSnapshot(context.Background(), "creator", ProgressSnapshot{ProjectID: p.ID, Percent: 50})
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("AddProgressSnapshot error = %v, want ErrPermissionDenied", err)
+	}
+
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"field-worker|" + p.ID + "|project.log_progress": true,
+	}}
+	_, err = svc.AddProgressSnapshot(context.Background(), "field-worker", ProgressSnapshot{ProjectID: p.ID, Percent: 50})
+	if err != nil {
+		t.Fatalf("AddProgressSnapshot: %v", err)
 	}
 }

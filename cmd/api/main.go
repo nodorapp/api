@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -232,6 +233,25 @@ func (a projectCreatorAdapter) CreateProject(ctx context.Context, userID, organi
 		return "", err
 	}
 	return p.ID, nil
+}
+
+func (a projectCreatorAdapter) ConfirmProjectLocation(ctx context.Context, userID, projectID string, latitude, longitude float64) error {
+	_, err := a.Service.ConfirmLocation(ctx, userID, projectID, latitude, longitude)
+	return err
+}
+
+func (a projectCreatorAdapter) LogProjectProgress(ctx context.Context, userID, projectID, recordedOn string, percent int) (string, error) {
+	parsed, err := time.Parse("2006-01-02", recordedOn)
+	if err != nil {
+		return "", fmt.Errorf("recorded_on must be YYYY-MM-DD: %w", err)
+	}
+	s, err := a.Service.AddProgressSnapshot(ctx, userID, projects.ProgressSnapshot{
+		ProjectID: projectID, RecordedOn: parsed, Percent: percent,
+	})
+	if err != nil {
+		return "", err
+	}
+	return s.ID, nil
 }
 
 type observationsSyncAdapter struct {

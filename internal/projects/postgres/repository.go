@@ -31,6 +31,7 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 const projectColumns = `
 	id::text, organization_id::text, name, coalesce(address, '{}'), latitude, longitude,
 	investment_amount, surface_area, started_at, finished_at, is_finished,
+	location_recorded_at, location_recorded_by::text,
 	created_by::text, created_at, updated_at
 `
 
@@ -38,6 +39,7 @@ func scanProject(row pgx.Row) (projects.Project, error) {
 	var p projects.Project
 	err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.Address, &p.Latitude, &p.Longitude,
 		&p.InvestmentAmount, &p.SurfaceArea, &p.StartedAt, &p.FinishedAt, &p.IsFinished,
+		&p.LocationRecordedAt, &p.LocationRecordedBy,
 		&p.CreatedBy, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
@@ -124,6 +126,27 @@ func (r *Repository) UpdateProject(ctx context.Context, projectID string, p proj
 			return projects.Project{}, projects.ErrProjectNotFound
 		}
 		return projects.Project{}, fmt.Errorf("updating project: %w", err)
+	}
+	return out, nil
+}
+
+// ConfirmLocation is a narrow update — only latitude/longitude plus the
+// freshness/attribution pair — deliberately separate from UpdateProject's
+// full-record-replace shape, so confirming a location can never silently
+// clobber a project's other fields.
+func (r *Repository) ConfirmLocation(ctx context.Context, projectID string, latitude, longitude float64, recordedBy string) (projects.Project, error) {
+	out, err := scanProject(r.pool.QueryRow(ctx, `
+		UPDATE projects SET
+			latitude = $2, longitude = $3, location_recorded_at = now(), location_recorded_by = $4::uuid
+		WHERE id = $1::uuid AND deleted_at IS NULL
+		RETURNING `+projectColumns,
+		projectID, latitude, longitude, recordedBy,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return projects.Project{}, projects.ErrProjectNotFound
+		}
+		return projects.Project{}, fmt.Errorf("confirming location: %w", err)
 	}
 	return out, nil
 }

@@ -84,13 +84,27 @@ func (s *Service) DeleteProject(ctx context.Context, userID, projectID string) e
 	return s.repo.SoftDeleteProject(ctx, projectID)
 }
 
-// AddProgressSnapshot requires 'project.update': recording progress is an
-// edit to the project's own state, the same gate PATCHing it uses.
+// AddProgressSnapshot requires 'project.log_progress' — deliberately not
+// 'project.update': the people realistically logging ground-truth
+// progress are field roles (collaborator/inspector), not just a project
+// manager, so this can't share project.update's manager-only gate.
 func (s *Service) AddProgressSnapshot(ctx context.Context, userID string, snapshot ProgressSnapshot) (ProgressSnapshot, error) {
-	if err := s.requireProjectPermission(ctx, userID, snapshot.ProjectID, "project.update"); err != nil {
+	if err := s.requireProjectPermission(ctx, userID, snapshot.ProjectID, "project.log_progress"); err != nil {
 		return ProgressSnapshot{}, err
 	}
 	return s.repo.AddProgressSnapshot(ctx, snapshot)
+}
+
+// ConfirmLocation requires 'project.confirm_location' — same reasoning as
+// AddProgressSnapshot: the field crew physically at the project site is
+// exactly who needs to be able to do this, not only a manager.
+// LocationRecordedBy is always userID, never client-supplied, so the
+// recorded attribution can't be spoofed by whoever calls this.
+func (s *Service) ConfirmLocation(ctx context.Context, userID, projectID string, latitude, longitude float64) (Project, error) {
+	if err := s.requireProjectPermission(ctx, userID, projectID, "project.confirm_location"); err != nil {
+		return Project{}, err
+	}
+	return s.repo.ConfirmLocation(ctx, projectID, latitude, longitude, userID)
 }
 
 func (s *Service) ListProgressSnapshots(ctx context.Context, userID, projectID string) ([]ProgressSnapshot, error) {

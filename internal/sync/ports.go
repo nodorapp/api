@@ -12,6 +12,11 @@ import "context"
 // firebaseVerifierAdapter.
 type ProjectCreator interface {
 	CreateProject(ctx context.Context, userID, organizationID, name string, address []byte, latitude, longitude, investmentAmount, surfaceArea *float64) (id string, err error)
+	// ConfirmProjectLocation and LogProjectProgress are the push-side
+	// entry points for EntityTypeProjectLocationConfirm /
+	// EntityTypeProjectProgressSnapshot.
+	ConfirmProjectLocation(ctx context.Context, userID, projectID string, latitude, longitude float64) error
+	LogProjectProgress(ctx context.Context, userID, projectID, recordedOn string, percent int) (id string, err error)
 }
 
 type ObservationCreator interface {

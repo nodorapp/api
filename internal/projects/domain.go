@@ -18,9 +18,16 @@ type Project struct {
 	StartedAt        *time.Time
 	FinishedAt       *time.Time
 	IsFinished       bool
-	CreatedBy        string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// LocationRecordedAt/LocationRecordedBy are set only by
+	// Service.ConfirmLocation (never by the generic CreateProject/
+	// UpdateProject path) — they're the freshness/attribution pair that
+	// makes Latitude/Longitude trustworthy: an admin can tell *when* and
+	// *by whom* a location was confirmed, not just see two numbers.
+	LocationRecordedAt *time.Time
+	LocationRecordedBy *string
+	CreatedBy          string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 type ProgressSnapshot struct {

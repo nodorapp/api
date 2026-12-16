@@ -32,6 +32,11 @@ type Repository interface {
 	SoftDeleteProject(ctx context.Context, projectID string) error
 	ListProjectsByOrganization(ctx context.Context, organizationID string) ([]Project, error)
 
+	// ConfirmLocation is a narrow update — only latitude/longitude plus
+	// the freshness/attribution pair — deliberately not routed through
+	// UpdateProject's full-record-replace shape.
+	ConfirmLocation(ctx context.Context, projectID string, latitude, longitude float64, recordedBy string) (Project, error)
+
 	AddProgressSnapshot(ctx context.Context, s ProgressSnapshot) (ProgressSnapshot, error)
 	ListProgressSnapshots(ctx context.Context, projectID string) ([]ProgressSnapshot, error)
 

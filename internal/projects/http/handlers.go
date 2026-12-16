@@ -44,14 +44,16 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 // --- projects ---
 
 type projectResponse struct {
-	ID               string   `json:"id"`
-	OrganizationID   string   `json:"organization_id"`
-	Name             string   `json:"name"`
-	Latitude         *float64 `json:"latitude,omitempty"`
-	Longitude        *float64 `json:"longitude,omitempty"`
-	InvestmentAmount *float64 `json:"investment_amount,omitempty"`
-	SurfaceArea      *float64 `json:"surface_area,omitempty"`
-	IsFinished       bool     `json:"is_finished"`
+	ID                 string     `json:"id"`
+	OrganizationID     string     `json:"organization_id"`
+	Name               string     `json:"name"`
+	Latitude           *float64   `json:"latitude,omitempty"`
+	Longitude          *float64   `json:"longitude,omitempty"`
+	InvestmentAmount   *float64   `json:"investment_amount,omitempty"`
+	SurfaceArea        *float64   `json:"surface_area,omitempty"`
+	LocationRecordedAt *time.Time `json:"location_recorded_at,omitempty"`
+	LocationRecordedBy *string    `json:"location_recorded_by,omitempty"`
+	IsFinished         bool       `json:"is_finished"`
 }
 
 func toProjectResponse(p projects.Project) projectResponse {
@@ -59,6 +61,7 @@ func toProjectResponse(p projects.Project) projectResponse {
 		ID: p.ID, OrganizationID: p.OrganizationID, Name: p.Name,
 		Latitude: p.Latitude, Longitude: p.Longitude,
 		InvestmentAmount: p.InvestmentAmount, SurfaceArea: p.SurfaceArea,
+		LocationRecordedAt: p.LocationRecordedAt, LocationRecordedBy: p.LocationRecordedBy,
 		IsFinished: p.IsFinished,
 	}
 }

@@ -17,6 +17,18 @@ const (
 	EntityTypeChecklistItemFill = "checklist_item_fill"
 	EntityTypeChecklistFinish   = "checklist_finish"
 	EntityTypeMinute            = "minute"
+
+	// EntityTypeProjectLocationConfirm is push-only — it updates the
+	// existing project row (own sync_seq trigger bumps for free), never
+	// pulled as its own row.
+	EntityTypeProjectLocationConfirm = "project_location_confirm"
+	// EntityTypeProjectProgressSnapshot is both pushed and pulled: unlike
+	// checklist_item_fill, a snapshot can't ride along embedded in its
+	// parent's pull payload (see Pull's own doc comment in
+	// internal/sync/postgres/repository.go) — it needs its own flat,
+	// independently-pulled row so a snapshot logged on one device reaches
+	// every other device with access to the project.
+	EntityTypeProjectProgressSnapshot = "project_progress_snapshot"
 )
 
 // Mutation statuses in PushResult.

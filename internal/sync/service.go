@@ -128,6 +128,31 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 		id, err := s.projects.CreateProject(ctx, userID, p.OrganizationID, p.Name, p.Address, p.Latitude, p.Longitude, p.InvestmentAmount, p.SurfaceArea)
 		return id, "", nil, err
 
+	case EntityTypeProjectLocationConfirm:
+		var lc struct {
+			ProjectID string  `json:"project_id"`
+			Latitude  float64 `json:"latitude"`
+			Longitude float64 `json:"longitude"`
+		}
+		if err := json.Unmarshal(m.Payload, &lc); err != nil {
+			return "", "", nil, ErrInvalidPayload
+		}
+		projectID := resolveID(idMap, lc.ProjectID)
+		err := s.projects.ConfirmProjectLocation(ctx, userID, projectID, lc.Latitude, lc.Longitude)
+		return projectID, "", nil, err
+
+	case EntityTypeProjectProgressSnapshot:
+		var ps struct {
+			ProjectID  string `json:"project_id"`
+			RecordedOn string `json:"recorded_on"`
+			Percent    int    `json:"percent"`
+		}
+		if err := json.Unmarshal(m.Payload, &ps); err != nil {
+			return "", "", nil, ErrInvalidPayload
+		}
+		id, err := s.projects.LogProjectProgress(ctx, userID, resolveID(idMap, ps.ProjectID), ps.RecordedOn, ps.Percent)
+		return id, "", nil, err
+
 	case EntityTypeObservation:
 		var o struct {
 			ProjectID      string   `json:"project_id"`

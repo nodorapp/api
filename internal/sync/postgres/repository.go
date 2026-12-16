@@ -1,10 +1,11 @@
 // Package postgres is the Postgres adapter for the sync module
 // (ADR-0016): it implements sync.Repository against sync_mutations,
 // sync_sessions, and a cross-cutting read-only pull query over
-// projects, observations, documents, checklists, and minutes — the
-// generic pull feed inherently needs visibility across every pullable
-// aggregate, the same bounded exception already made for billing's
-// entitlements engine (internal/billing/postgres).
+// projects, project_progress_snapshots, observations, documents,
+// checklists, and minutes — the generic pull feed inherently needs
+// visibility across every pullable aggregate, the same bounded exception
+// already made for billing's entitlements engine
+// (internal/billing/postgres).
 package postgres
 
 import (
@@ -105,9 +106,20 @@ func (r *Repository) Pull(ctx context.Context, projectIDs []string, cursor int64
 		WITH scope AS (SELECT unnest($1::uuid[]) AS project_id)
 		SELECT 'project' AS entity_type, p.id::text, p.sync_seq,
 			jsonb_build_object('id', p.id, 'organization_id', p.organization_id, 'name', p.name,
+				'address', p.address, 'latitude', p.latitude, 'longitude', p.longitude,
+				'investment_amount', p.investment_amount, 'surface_area', p.surface_area,
+				'location_recorded_at', p.location_recorded_at, 'location_recorded_by', p.location_recorded_by,
 				'is_finished', p.is_finished, 'created_at', p.created_at) AS payload
 		FROM projects p
 		WHERE p.sync_seq > $2 AND p.id IN (SELECT project_id FROM scope)
+
+		UNION ALL
+
+		SELECT 'project_progress_snapshot', s.id::text, s.sync_seq,
+			jsonb_build_object('id', s.id, 'project_id', s.project_id,
+				'recorded_on', s.recorded_on, 'percent', s.percent)
+		FROM project_progress_snapshots s
+		WHERE s.sync_seq > $2 AND s.project_id IN (SELECT project_id FROM scope)
 
 		UNION ALL
 

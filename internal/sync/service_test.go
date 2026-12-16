@@ -54,9 +54,10 @@ func (f fakeProjectScope) ListMemberProjectIDs(ctx context.Context, userID strin
 }
 
 type fakeProjects struct {
-	nextID  int
-	err     error
-	created []string
+	nextID         int
+	nextSnapshotID int
+	err            error
+	created        []string
 }
 
 func (f *fakeProjects) CreateProject(ctx context.Context, userID, organizationID, name string, address []byte, latitude, longitude, investmentAmount, surfaceArea *float64) (string, error) {
@@ -65,6 +66,20 @@ func (f *fakeProjects) CreateProject(ctx context.Context, userID, organizationID
 	}
 	f.nextID++
 	id := "project-" + string(rune('0'+f.nextID))
+	f.created = append(f.created, id)
+	return id, nil
+}
+
+func (f *fakeProjects) ConfirmProjectLocation(ctx context.Context, userID, projectID string, latitude, longitude float64) error {
+	return f.err
+}
+
+func (f *fakeProjects) LogProjectProgress(ctx context.Context, userID, projectID, recordedOn string, percent int) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	f.nextSnapshotID++
+	id := "snapshot-" + string(rune('0'+f.nextSnapshotID))
 	f.created = append(f.created, id)
 	return id, nil
 }
@@ -263,6 +278,39 @@ func TestService_Push_ChecklistFillAndFinishResolveTempID(t *testing.T) {
 	}
 	if result.Results[1].ServerID != "checklist-1" || result.Results[2].ServerID != "checklist-1" {
 		t.Fatalf("expected fill/finish results to report the resolved checklist id, got %+v", result.Results)
+	}
+}
+
+func TestService_Push_ProjectLocationConfirmAndProgressSnapshotResolveTempID(t *testing.T) {
+	repo := newFakeRepository()
+	fakeProj := &fakeProjects{}
+	svc := newTestService(repo, fakeProj, &fakeObservations{}, &fakeDocuments{}, &fakeChecklists{}, &fakeMinutes{})
+
+	mutations := []Mutation{
+		{ClientUUID: "temp-project-1", EntityType: EntityTypeProject, IdempotencyKey: "key-1",
+			Payload: json.RawMessage(`{"organization_id":"org-1","name":"Site A"}`)},
+		{ClientUUID: "temp-location-1", EntityType: EntityTypeProjectLocationConfirm, IdempotencyKey: "key-2",
+			Payload: json.RawMessage(`{"project_id":"temp-project-1","latitude":1.5,"longitude":2.5}`)},
+		{ClientUUID: "temp-snapshot-1", EntityType: EntityTypeProjectProgressSnapshot, IdempotencyKey: "key-3",
+			Payload: json.RawMessage(`{"project_id":"temp-project-1","recorded_on":"2026-01-01","percent":50}`)},
+	}
+
+	result, err := svc.Push(context.Background(), "user-1", mutations)
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if result.Status != SessionStatusCompleted {
+		t.Fatalf("expected completed status, got %s: %+v", result.Status, result.Results)
+	}
+	// Location confirm isn't a "creating" mutation — it reports the
+	// project's own (already-resolved) id, same as checklist_item_fill
+	// reports its checklist's id.
+	if result.Results[1].ServerID != "project-1" {
+		t.Fatalf("expected location-confirm result to report the resolved project id, got %+v", result.Results[1])
+	}
+	// Progress snapshot *is* a creating mutation — it gets its own new id.
+	if result.Results[2].ServerID != "snapshot-1" {
+		t.Fatalf("expected progress-snapshot result to report a new snapshot id, got %+v", result.Results[2])
 	}
 }
 
