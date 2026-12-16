@@ -72,6 +72,18 @@ func (s *Service) ListCustomRoles(ctx context.Context, organizationID string) ([
 	return s.repo.ListCustomRoles(ctx, organizationID)
 }
 
+// ListAssignableRoles returns the roles a client can offer when assigning
+// a member's role at scope within organizationID: system roles plus that
+// organization's own custom roles. Unlike ListCustomRoles (gated on
+// 'role.manage', for role management itself), this has no permission
+// check of its own — callers are expected to gate on whichever permission
+// actually lets them assign a role at that scope ('member.invite' for an
+// organization membership, 'project.manage_team' for a project one), not
+// on 'role.manage', which is a different and stricter capability.
+func (s *Service) ListAssignableRoles(ctx context.Context, organizationID string, scope Scope) ([]Role, error) {
+	return s.repo.ListRolesForScope(ctx, organizationID, scope)
+}
+
 // UpdateCustomRole edits a custom role's name and permission set. Rejects
 // editing a system role (ErrSystemRoleImmutable) or a role belonging to a
 // different organization (ErrRoleBelongsToAnotherOrg) than organizationID.

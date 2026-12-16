@@ -23,6 +23,27 @@ type CeilingChecker interface {
 	RoleWithinCeiling(ctx context.Context, candidateRoleID, ceilingRoleID string) (bool, error)
 }
 
+// AssignableRole is a project-scope role a project membership can be set
+// to — either a system role or one of the project's owning organization's
+// custom project-scope roles. Mirrors enough of rbac.Role for a client to
+// pre-filter a linked organization's ceiling (ADR-0030) before submitting,
+// without this module importing rbac's types.
+type AssignableRole struct {
+	ID             string
+	Name           string
+	IsSystem       bool
+	IsOwner        bool
+	PermissionKeys []string
+}
+
+// RoleCatalog lists the project-scope roles assignable within
+// organizationID (a project's owning organization — see
+// Service.ListAssignableRoles). Implemented, via a small adapter in
+// cmd/api/main.go, by rbac.Service.ListAssignableRoles.
+type RoleCatalog interface {
+	ListAssignableRoles(ctx context.Context, organizationID string) ([]AssignableRole, error)
+}
+
 // Repository persists projects, progress snapshots, organization links,
 // and project memberships. Implemented by internal/projects/postgres.
 type Repository interface {

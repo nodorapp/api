@@ -35,6 +35,7 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 	mux.Handle("GET /projects/{id}/organizations", requireAuth(http.HandlerFunc(h.listOrganizationLinks)))
 	mux.Handle("DELETE /projects/{id}/organizations/{linkId}", requireAuth(http.HandlerFunc(h.unlinkOrganization)))
 
+	mux.Handle("GET /projects/{id}/roles/assignable", requireAuth(http.HandlerFunc(h.listAssignableRoles)))
 	mux.Handle("GET /projects/{id}/members", requireAuth(http.HandlerFunc(h.listMemberships)))
 	mux.Handle("POST /projects/{id}/members", requireAuth(http.HandlerFunc(h.addMembership)))
 	mux.Handle("PATCH /projects/{id}/members/{userId}", requireAuth(http.HandlerFunc(h.updateMembershipRole)))
@@ -275,6 +276,29 @@ func (h *Handlers) unlinkOrganization(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- memberships ---
+
+type assignableRoleResponse struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	IsSystem       bool     `json:"is_system"`
+	IsOwner        bool     `json:"is_owner"`
+	PermissionKeys []string `json:"permission_keys"`
+}
+
+func (h *Handlers) listAssignableRoles(w http.ResponseWriter, r *http.Request) {
+	roles, err := h.service.ListAssignableRoles(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"))
+	if err != nil {
+		writeProjectError(w, err)
+		return
+	}
+	out := make([]assignableRoleResponse, 0, len(roles))
+	for _, role := range roles {
+		out = append(out, assignableRoleResponse{
+			ID: role.ID, Name: role.Name, IsSystem: role.IsSystem, IsOwner: role.IsOwner, PermissionKeys: role.PermissionKeys,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
 
 type membershipResponse struct {
 	UserID         string `json:"user_id"`

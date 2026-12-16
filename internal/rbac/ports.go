@@ -22,6 +22,14 @@ type Repository interface {
 
 	CreateCustomRole(ctx context.Context, organizationID string, scope Scope, name string, permissionKeys []string) (Role, error)
 	ListCustomRoles(ctx context.Context, organizationID string) ([]Role, error)
+
+	// ListRolesForScope returns every role assignable within
+	// organizationID at scope: the system roles (organization_id IS
+	// NULL) plus organizationID's own custom roles, both restricted to
+	// scope. Unlike ListCustomRoles, this is meant for populating a role
+	// picker, not for role management.
+	ListRolesForScope(ctx context.Context, organizationID string, scope Scope) ([]Role, error)
+
 	FindRoleByID(ctx context.Context, roleID string) (Role, error)
 	UpdateCustomRole(ctx context.Context, roleID, name string, permissionKeys []string) (Role, error)
 	DeleteCustomRole(ctx context.Context, roleID string) error

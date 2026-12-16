@@ -26,6 +26,7 @@ func NewHandlers(service *rbac.Service) *Handlers {
 func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler) {
 	mux.Handle("GET /permissions", requireAuth(http.HandlerFunc(h.listPermissions)))
 	mux.Handle("GET /organizations/{orgId}/roles", requireAuth(http.HandlerFunc(h.listRoles)))
+	mux.Handle("GET /organizations/{orgId}/roles/assignable", requireAuth(http.HandlerFunc(h.listAssignableRoles)))
 	mux.Handle("POST /organizations/{orgId}/roles", requireAuth(http.HandlerFunc(h.createRole)))
 	mux.Handle("PATCH /organizations/{orgId}/roles/{roleId}", requireAuth(http.HandlerFunc(h.updateRole)))
 	mux.Handle("DELETE /organizations/{orgId}/roles/{roleId}", requireAuth(http.HandlerFunc(h.deleteRole)))
@@ -83,6 +84,52 @@ func (h *Handlers) listRoles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	roles, err := h.service.ListCustomRoles(r.Context(), orgID)
+	if err != nil {
+		http.Error(w, "listing roles failed", http.StatusInternalServerError)
+		return
+	}
+
+	out := make([]roleResponse, 0, len(roles))
+	for _, role := range roles {
+		out = append(out, toRoleResponse(role))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// listAssignableRoles backs a role picker for assigning a member's role —
+// unlike listRoles (gated on 'role.manage', for role management), this is
+// reachable by anyone who can actually assign a role at that scope:
+// 'member.invite' for an organization membership (organizations.Service
+// reuses it the same way for UpdateMemberRole), or 'role.manage' itself.
+// scope is a required query param ("organization" or "project"); project
+// memberships through a linked organization are handled by the projects
+// module's own /projects/{id}/roles/assignable, scoped to the project's
+// owning organization and gated on 'project.manage_team' instead.
+func (h *Handlers) listAssignableRoles(w http.ResponseWriter, r *http.Request) {
+	orgID := r.PathValue("orgId")
+	scope := rbac.Scope(r.URL.Query().Get("scope"))
+	if scope != rbac.ScopeOrganization && scope != rbac.ScopeProject {
+		http.Error(w, "scope must be organization or project", http.StatusBadRequest)
+		return
+	}
+
+	userID := auth.UserIDFromContext(r.Context())
+	canManageRoles, err := h.service.CheckOrgPermission(r.Context(), userID, orgID, "role.manage")
+	if err != nil {
+		http.Error(w, "checking permission failed", http.StatusInternalServerError)
+		return
+	}
+	canInviteMembers, err := h.service.CheckOrgPermission(r.Context(), userID, orgID, "member.invite")
+	if err != nil {
+		http.Error(w, "checking permission failed", http.StatusInternalServerError)
+		return
+	}
+	if !canManageRoles && !canInviteMembers {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	roles, err := h.service.ListAssignableRoles(r.Context(), orgID, scope)
 	if err != nil {
 		http.Error(w, "listing roles failed", http.StatusInternalServerError)
 		return

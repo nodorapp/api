@@ -67,6 +67,16 @@ func (f *fakeRepository) ListCustomRoles(ctx context.Context, organizationID str
 	return out, nil
 }
 
+func (f *fakeRepository) ListRolesForScope(ctx context.Context, organizationID string, scope Scope) ([]Role, error) {
+	var out []Role
+	for _, r := range f.roles {
+		if r.Scope == scope && (r.OrganizationID == "" || r.OrganizationID == organizationID) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeRepository) FindRoleByID(ctx context.Context, roleID string) (Role, error) {
 	r, ok := f.roles[roleID]
 	if !ok {
@@ -252,5 +262,32 @@ func TestService_RoleWithinCeiling_OwnerCandidateExceedsNonOwnerCeiling(t *testi
 	}
 	if within {
 		t.Error("an owner candidate should exceed a non-owner ceiling")
+	}
+}
+
+func TestService_ListAssignableRoles_CombinesSystemAndCustomRolesOfThatScope(t *testing.T) {
+	repo := newFakeRepository()
+	repo.roles["system-manager"] = Role{ID: "system-manager", OrganizationID: "", Scope: ScopeProject, Name: "manager", IsSystem: true}
+	repo.roles["custom-reviewer"] = Role{ID: "custom-reviewer", OrganizationID: "org-1", Scope: ScopeProject, Name: "reviewer"}
+	repo.roles["other-orgs-role"] = Role{ID: "other-orgs-role", OrganizationID: "org-2", Scope: ScopeProject, Name: "reviewer"}
+	repo.roles["system-admin"] = Role{ID: "system-admin", OrganizationID: "", Scope: ScopeOrganization, Name: "admin", IsSystem: true}
+	svc := NewService(repo)
+
+	roles, err := svc.ListAssignableRoles(context.Background(), "org-1", ScopeProject)
+	if err != nil {
+		t.Fatalf("ListAssignableRoles: %v", err)
+	}
+
+	var names []string
+	for _, r := range roles {
+		names = append(names, r.Name)
+	}
+	if len(roles) != 2 {
+		t.Fatalf("ListAssignableRoles returned %d roles, want 2 (system-manager, custom-reviewer): %v", len(roles), names)
+	}
+	for _, r := range roles {
+		if r.ID == "other-orgs-role" {
+			t.Error("ListAssignableRoles must not return another organization's custom role")
+		}
 	}
 }

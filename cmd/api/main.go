@@ -120,7 +120,7 @@ func main() {
 
 	rbacService := rbac.NewService(rbacpg.NewRepository(pool))
 	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService)
-	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService)
+	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService})
 
 	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
 	observationsService := observations.NewService(observationspg.NewRepository(pool), projectsService, rbacService, spacesClient)
@@ -365,6 +365,26 @@ func (a ticketsMediaAdapter) ListMediaByOwner(ctx context.Context, ownerType, ow
 
 func toTicketAttachment(m observations.MediaAsset) tickets.Attachment {
 	return tickets.Attachment{ID: m.ID, OwnerID: m.OwnerID, StorageKey: m.StorageKey, MimeType: m.MimeType, SizeBytes: m.SizeBytes, Status: m.Status}
+}
+
+// projectsRoleCatalogAdapter lets projects.Service list the project-scope
+// roles assignable within an organization through rbac.Service, without
+// projects importing rbac's concrete Role type (ADR-0016) — the scope is
+// always ScopeProject here, since that's this module's only use case.
+type projectsRoleCatalogAdapter struct {
+	*rbac.Service
+}
+
+func (a projectsRoleCatalogAdapter) ListAssignableRoles(ctx context.Context, organizationID string) ([]projects.AssignableRole, error) {
+	roles, err := a.Service.ListAssignableRoles(ctx, organizationID, rbac.ScopeProject)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]projects.AssignableRole, len(roles))
+	for i, role := range roles {
+		out[i] = projects.AssignableRole{ID: role.ID, Name: role.Name, IsSystem: role.IsSystem, IsOwner: role.IsOwner, PermissionKeys: role.PermissionKeys}
+	}
+	return out, nil
 }
 
 // healthzHandler reports whether the API can reach Postgres and Redis, so

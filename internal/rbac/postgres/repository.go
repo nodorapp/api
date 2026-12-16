@@ -171,6 +171,44 @@ func (r *Repository) ListCustomRoles(ctx context.Context, organizationID string)
 	return roles, nil
 }
 
+func (r *Repository) ListRolesForScope(ctx context.Context, organizationID string, scope rbac.Scope) ([]rbac.Role, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id::text, organization_id::text, scope, name, is_system, is_owner, created_at
+		FROM roles
+		WHERE scope = $1 AND (organization_id = $2::uuid OR organization_id IS NULL)
+		ORDER BY is_system DESC, created_at
+	`, string(scope), organizationID)
+	if err != nil {
+		return nil, fmt.Errorf("listing assignable roles: %w", err)
+	}
+	defer rows.Close()
+
+	var roles []rbac.Role
+	for rows.Next() {
+		var role rbac.Role
+		var orgID *string
+		if err := rows.Scan(&role.ID, &orgID, &role.Scope, &role.Name, &role.IsSystem, &role.IsOwner, &role.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scanning role: %w", err)
+		}
+		if orgID != nil {
+			role.OrganizationID = *orgID
+		}
+		roles = append(roles, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range roles {
+		keys, err := r.permissionKeysForRole(ctx, roles[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		roles[i].PermissionKeys = keys
+	}
+	return roles, nil
+}
+
 func (r *Repository) FindRoleByID(ctx context.Context, roleID string) (rbac.Role, error) {
 	var role rbac.Role
 	var orgID *string

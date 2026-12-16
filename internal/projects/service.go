@@ -16,10 +16,11 @@ type Service struct {
 	orgPerms     OrgPermissionChecker
 	projectPerms ProjectPermissionChecker
 	ceilings     CeilingChecker
+	roles        RoleCatalog
 }
 
-func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker) *Service {
-	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings}
+func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker, roles RoleCatalog) *Service {
+	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings, roles: roles}
 }
 
 // CreateProject requires 'project.create' in organizationID (ADR-0025:
@@ -221,6 +222,24 @@ func (s *Service) UpdateMembershipRole(ctx context.Context, actingUserID, projec
 	}
 
 	return s.repo.UpdateMembershipRole(ctx, projectID, targetUserID, roleID)
+}
+
+// ListAssignableRoles backs a role picker for AddMembership/
+// UpdateMembershipRole: the project-scope roles of the project's owning
+// organization (system roles plus that organization's custom ones), so a
+// client can pre-filter a linked organization's ceiling (ADR-0030) before
+// submitting, instead of only learning it exceeded the ceiling after a
+// rejected write. Requires 'project.manage_team', the same permission
+// that gates the writes this feeds.
+func (s *Service) ListAssignableRoles(ctx context.Context, userID, projectID string) ([]AssignableRole, error) {
+	if err := s.requireProjectPermission(ctx, userID, projectID, "project.manage_team"); err != nil {
+		return nil, err
+	}
+	project, err := s.repo.FindProjectByID(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return s.roles.ListAssignableRoles(ctx, project.OrganizationID)
 }
 
 func (s *Service) RemoveMembership(ctx context.Context, actingUserID, projectID, targetUserID string) error {

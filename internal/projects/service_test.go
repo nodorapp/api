@@ -234,8 +234,23 @@ func (f fakeCeilingChecker) RoleWithinCeiling(ctx context.Context, candidateRole
 	return f.withinOf[candidateRoleID][ceilingRoleID], nil
 }
 
+// fakeRoleCatalog returns whatever's registered for an organizationID,
+// regardless of scope — Service.ListAssignableRoles always asks for
+// ScopeProject, so these tests don't need to distinguish scopes.
+type fakeRoleCatalog struct {
+	rolesByOrg map[string][]AssignableRole
+}
+
+func (f fakeRoleCatalog) ListAssignableRoles(ctx context.Context, organizationID string) ([]AssignableRole, error) {
+	return f.rolesByOrg[organizationID], nil
+}
+
 func newTestService(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool) *Service {
-	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within})
+	return newTestServiceWithRoles(repo, orgGranted, projectGranted, within, nil)
+}
+
+func newTestServiceWithRoles(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool, rolesByOrg map[string][]AssignableRole) *Service {
+	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within}, fakeRoleCatalog{rolesByOrg: rolesByOrg})
 }
 
 func TestService_CreateProject_RequiresOrgPermission(t *testing.T) {
@@ -492,5 +507,36 @@ func TestService_AddProgressSnapshot_RequiresLogProgressPermission(t *testing.T)
 	_, err = svc.AddProgressSnapshot(context.Background(), "field-worker", ProgressSnapshot{ProjectID: p.ID, Percent: 50})
 	if err != nil {
 		t.Fatalf("AddProgressSnapshot: %v", err)
+	}
+}
+
+func TestService_ListAssignableRoles_RequiresManageTeamPermission(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+
+	_, err := svc.ListAssignableRoles(context.Background(), "creator", p.ID)
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("ListAssignableRoles error = %v, want ErrPermissionDenied", err)
+	}
+}
+
+func TestService_ListAssignableRoles_ReturnsTheOwningOrganizationsRoles(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestServiceWithRoles(repo,
+		map[string]bool{"creator|org-1|project.create": true}, nil, nil,
+		map[string][]AssignableRole{"org-1": {{ID: "role-manager", Name: "manager", IsSystem: true}}},
+	)
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	roles, err := svc.ListAssignableRoles(context.Background(), "creator", p.ID)
+	if err != nil {
+		t.Fatalf("ListAssignableRoles: %v", err)
+	}
+	if len(roles) != 1 || roles[0].ID != "role-manager" {
+		t.Fatalf("ListAssignableRoles = %v, want the roles registered for org-1", roles)
 	}
 }
