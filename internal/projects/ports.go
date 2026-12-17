@@ -89,4 +89,15 @@ type Repository interface {
 	ListMemberships(ctx context.Context, projectID string) ([]Membership, error)
 	UpdateMembershipRole(ctx context.Context, projectID, userID, roleID string) error
 	DeactivateMembership(ctx context.Context, projectID, userID, disabledBy string) error
+
+	ListProjectCategories(ctx context.Context) ([]ProjectCategory, error)
+	CreateProjectCategory(ctx context.Context, c ProjectCategory) (ProjectCategory, error)
+	FindProjectCategoryByID(ctx context.Context, categoryID string) (ProjectCategory, error)
+	DeleteProjectCategory(ctx context.Context, categoryID string) error
+}
+
+// PlatformAdminChecker gates project-category management (always
+// platform-wide, never per-organization). Implemented by rbac.Service.
+type PlatformAdminChecker interface {
+	IsPlatformAdmin(ctx context.Context, userID string) (bool, error)
 }

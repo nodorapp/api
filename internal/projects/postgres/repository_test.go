@@ -34,7 +34,7 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 
-	for _, table := range []string{"project_memberships", "projects", "organizations", "users"} {
+	for _, table := range []string{"project_memberships", "projects", "project_categories", "organizations", "users"} {
 		if _, err := pool.Exec(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatalf("cleaning table %s: %v", table, err)
 		}
@@ -266,6 +266,89 @@ func TestRepository_AddMembership_RefusesWhenAlreadyActive(t *testing.T) {
 	})
 	if !errors.Is(err, projects.ErrAlreadyMember) {
 		t.Fatalf("AddMembership error = %v, want ErrAlreadyMember", err)
+	}
+}
+
+func TestRepository_ProjectCategories_CreateListAndAssignToProject(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, userID := seedOrgAndUser(t, pool)
+
+	created, err := repo.CreateProjectCategory(ctx, projects.ProjectCategory{Label: "Mining", SortOrder: 1})
+	if err != nil {
+		t.Fatalf("CreateProjectCategory: %v", err)
+	}
+
+	list, err := repo.ListProjectCategories(ctx)
+	if err != nil {
+		t.Fatalf("ListProjectCategories: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != created.ID || list[0].Label != "Mining" {
+		t.Fatalf("ListProjectCategories = %v, want just the created category", list)
+	}
+
+	p, err := repo.CreateProject(ctx, projects.Project{
+		OrganizationID: orgID, Name: "Pit", CategoryID: &created.ID, CreatedBy: userID,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if p.CategoryID == nil || *p.CategoryID != created.ID {
+		t.Fatalf("created project's CategoryID = %v, want %s", p.CategoryID, created.ID)
+	}
+
+	fetched, err := repo.FindProjectByID(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("FindProjectByID: %v", err)
+	}
+	if fetched.CategoryID == nil || *fetched.CategoryID != created.ID {
+		t.Fatalf("fetched project's CategoryID = %v, want %s", fetched.CategoryID, created.ID)
+	}
+}
+
+func TestRepository_DeleteProjectCategory_RefusesWhileInUse(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, userID := seedOrgAndUser(t, pool)
+
+	created, err := repo.CreateProjectCategory(ctx, projects.ProjectCategory{Label: "Mining", SortOrder: 1})
+	if err != nil {
+		t.Fatalf("CreateProjectCategory: %v", err)
+	}
+	if _, err := repo.CreateProject(ctx, projects.Project{
+		OrganizationID: orgID, Name: "Pit", CategoryID: &created.ID, CreatedBy: userID,
+	}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	if err := repo.DeleteProjectCategory(ctx, created.ID); !errors.Is(err, projects.ErrCategoryInUse) {
+		t.Fatalf("DeleteProjectCategory error = %v, want ErrCategoryInUse", err)
+	}
+}
+
+func TestRepository_UpdateProject_WritesCategoryIDWhenMarked(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, userID := seedOrgAndUser(t, pool)
+
+	created, err := repo.CreateProjectCategory(ctx, projects.ProjectCategory{Label: "Mining", SortOrder: 1})
+	if err != nil {
+		t.Fatalf("CreateProjectCategory: %v", err)
+	}
+	p, err := repo.CreateProject(ctx, projects.Project{OrganizationID: orgID, Name: "Pit", CreatedBy: userID})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	updated, err := repo.UpdateProject(ctx, p.ID, projects.Project{Name: "Pit", CategoryID: &created.ID}, projects.ProjectFields{CategoryID: true})
+	if err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	if updated.CategoryID == nil || *updated.CategoryID != created.ID {
+		t.Fatalf("updated project's CategoryID = %v, want %s", updated.CategoryID, created.ID)
 	}
 }
 

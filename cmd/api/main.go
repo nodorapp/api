@@ -129,7 +129,7 @@ func main() {
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
 	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, stripeClient, stripeClient, cfg.APIBaseURL)
 
-	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService}, billingService)
+	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService}, billingService, rbacService)
 
 	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
 

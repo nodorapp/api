@@ -36,4 +36,11 @@ var (
 	// invariant; this module doesn't duplicate the check, only translates
 	// the resulting error.
 	ErrInvalidRoleOrScope = errors.New("role is invalid for this scope or organization")
+
+	ErrCategoryNotFound = errors.New("project category not found")
+
+	// ErrCategoryInUse guards a category against being deleted out from
+	// under projects that still reference it — same idea as
+	// observations.ErrClassificationInUse.
+	ErrCategoryInUse = errors.New("project category is still in use by at least one project")
 )

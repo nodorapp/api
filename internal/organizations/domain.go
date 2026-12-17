@@ -36,6 +36,10 @@ type UserProfile struct {
 	// picked to view date/times in (ADR-0041) — "" means unset, and a
 	// client falls back to its own browser/OS zone.
 	Timezone string
+	// IsPlatformAdmin is purely a client-side UX signal (show/hide the
+	// platform-admin nav) — every actual platform-admin action is still
+	// re-checked server-side on its own request.
+	IsPlatformAdmin bool
 }
 
 // ProjectScope is one project-level role grant bundled into an invite

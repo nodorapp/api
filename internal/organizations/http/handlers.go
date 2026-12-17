@@ -58,6 +58,7 @@ type profileResponse struct {
 	AvatarURL             string `json:"avatar_url"`
 	CurrentOrganizationID string `json:"current_organization_id"`
 	Timezone              string `json:"timezone"`
+	IsPlatformAdmin       bool   `json:"is_platform_admin"`
 }
 
 func toProfileResponse(p organizations.UserProfile) profileResponse {
@@ -69,6 +70,7 @@ func toProfileResponse(p organizations.UserProfile) profileResponse {
 		AvatarURL:             p.AvatarURL,
 		CurrentOrganizationID: p.CurrentOrganizationID,
 		Timezone:              p.Timezone,
+		IsPlatformAdmin:       p.IsPlatformAdmin,
 	}
 }
 

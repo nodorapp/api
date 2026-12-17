@@ -14,6 +14,7 @@ type fakeRepository struct {
 	projects    map[string]Project
 	memberships map[string]Membership // "projectID|userID" -> membership
 	links       map[string]OrganizationLink
+	categories  map[string]ProjectCategory
 	nextSeq     int
 }
 
@@ -22,7 +23,43 @@ func newFakeRepository() *fakeRepository {
 		projects:    map[string]Project{},
 		memberships: map[string]Membership{},
 		links:       map[string]OrganizationLink{},
+		categories:  map[string]ProjectCategory{},
 	}
+}
+
+func (f *fakeRepository) ListProjectCategories(ctx context.Context) ([]ProjectCategory, error) {
+	var out []ProjectCategory
+	for _, c := range f.categories {
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) CreateProjectCategory(ctx context.Context, c ProjectCategory) (ProjectCategory, error) {
+	c.ID = f.nextID("category")
+	f.categories[c.ID] = c
+	return c, nil
+}
+
+func (f *fakeRepository) FindProjectCategoryByID(ctx context.Context, categoryID string) (ProjectCategory, error) {
+	c, ok := f.categories[categoryID]
+	if !ok {
+		return ProjectCategory{}, ErrCategoryNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeRepository) DeleteProjectCategory(ctx context.Context, categoryID string) error {
+	for _, p := range f.projects {
+		if p.CategoryID != nil && *p.CategoryID == categoryID {
+			return ErrCategoryInUse
+		}
+	}
+	if _, ok := f.categories[categoryID]; !ok {
+		return ErrCategoryNotFound
+	}
+	delete(f.categories, categoryID)
+	return nil
 }
 
 func (f *fakeRepository) nextID(prefix string) string {
@@ -286,12 +323,23 @@ func (f *fakeUsageTracker) IncrementUsage(ctx context.Context, organizationID, a
 	return nil
 }
 
+// fakePlatformAdminChecker treats every userID in admins as a platform
+// admin — a nil/empty set means nobody is, the common case for tests
+// that don't exercise category management.
+type fakePlatformAdminChecker struct {
+	admins map[string]bool
+}
+
+func (f fakePlatformAdminChecker) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
+	return f.admins[userID], nil
+}
+
 func newTestService(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool) *Service {
 	return newTestServiceWithRoles(repo, orgGranted, projectGranted, within, nil)
 }
 
 func newTestServiceWithRoles(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool, rolesByOrg map[string][]AssignableRole) *Service {
-	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within}, fakeRoleCatalog{rolesByOrg: rolesByOrg}, newFakeUsageTracker())
+	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within}, fakeRoleCatalog{rolesByOrg: rolesByOrg}, newFakeUsageTracker(), fakePlatformAdminChecker{})
 }
 
 func TestService_CreateProject_RequiresOrgPermission(t *testing.T) {
@@ -326,7 +374,7 @@ func TestService_CreateProject_TracksUsage(t *testing.T) {
 	repo := newFakeRepository()
 	usage := newFakeUsageTracker()
 	svc := NewService(repo, fakeOrgPermissionChecker{granted: map[string]bool{"user-1|org-1|project.create": true}},
-		fakeProjectPermissionChecker{}, fakeCeilingChecker{}, fakeRoleCatalog{}, usage)
+		fakeProjectPermissionChecker{}, fakeCeilingChecker{}, fakeRoleCatalog{}, usage, fakePlatformAdminChecker{})
 
 	if _, err := svc.CreateProject(context.Background(), "user-1", "org-1", Project{Name: "Tower"}); err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -340,7 +388,7 @@ func TestService_DeleteProject_TracksUsage(t *testing.T) {
 	repo := newFakeRepository()
 	usage := newFakeUsageTracker()
 	svc := NewService(repo, fakeOrgPermissionChecker{granted: map[string]bool{"user-1|org-1|project.create": true}},
-		fakeProjectPermissionChecker{granted: map[string]bool{"user-1|project-1|project.delete": true}}, fakeCeilingChecker{}, fakeRoleCatalog{}, usage)
+		fakeProjectPermissionChecker{granted: map[string]bool{"user-1|project-1|project.delete": true}}, fakeCeilingChecker{}, fakeRoleCatalog{}, usage, fakePlatformAdminChecker{})
 
 	// fakeRepository.nextID is a deterministic counter starting at 1, so a
 	// fresh repo's first created project is always "project-1" — matching
@@ -696,5 +744,56 @@ func TestService_ListAssignableRoles_ReturnsTheOwningOrganizationsRoles(t *testi
 	}
 	if len(roles) != 1 || roles[0].ID != "role-manager" {
 		t.Fatalf("ListAssignableRoles = %v, want the roles registered for org-1", roles)
+	}
+}
+
+func TestService_CreateProjectCategory_RequiresPlatformAdmin(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeOrgPermissionChecker{}, fakeProjectPermissionChecker{}, fakeCeilingChecker{}, fakeRoleCatalog{}, newFakeUsageTracker(), fakePlatformAdminChecker{})
+
+	if _, err := svc.CreateProjectCategory(context.Background(), "user-1", "Mining", 1); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("CreateProjectCategory error = %v, want ErrPermissionDenied", err)
+	}
+}
+
+func TestService_CreateAndListProjectCategory_PlatformAdmin(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeOrgPermissionChecker{}, fakeProjectPermissionChecker{}, fakeCeilingChecker{}, fakeRoleCatalog{}, newFakeUsageTracker(),
+		fakePlatformAdminChecker{admins: map[string]bool{"admin-1": true}})
+
+	created, err := svc.CreateProjectCategory(context.Background(), "admin-1", "Mining", 1)
+	if err != nil {
+		t.Fatalf("CreateProjectCategory: %v", err)
+	}
+	if created.Label != "Mining" {
+		t.Errorf("created category label = %q, want Mining", created.Label)
+	}
+
+	list, err := svc.ListProjectCategories(context.Background())
+	if err != nil {
+		t.Fatalf("ListProjectCategories: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != created.ID {
+		t.Fatalf("ListProjectCategories = %v, want just the created category", list)
+	}
+}
+
+func TestService_DeleteProjectCategory_RefusesWhileInUse(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeOrgPermissionChecker{granted: map[string]bool{"admin-1|org-1|project.create": true}},
+		fakeProjectPermissionChecker{}, fakeCeilingChecker{}, fakeRoleCatalog{}, newFakeUsageTracker(),
+		fakePlatformAdminChecker{admins: map[string]bool{"admin-1": true}})
+
+	category, err := svc.CreateProjectCategory(context.Background(), "admin-1", "Mining", 1)
+	if err != nil {
+		t.Fatalf("CreateProjectCategory: %v", err)
+	}
+	categoryID := category.ID
+	if _, err := svc.CreateProject(context.Background(), "admin-1", "org-1", Project{Name: "Pit", CategoryID: &categoryID}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	if err := svc.DeleteProjectCategory(context.Background(), "admin-1", category.ID); !errors.Is(err, ErrCategoryInUse) {
+		t.Fatalf("DeleteProjectCategory error = %v, want ErrCategoryInUse", err)
 	}
 }

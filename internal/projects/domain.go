@@ -25,9 +25,12 @@ type Project struct {
 	// *by whom* a location was confirmed, not just see two numbers.
 	LocationRecordedAt *time.Time
 	LocationRecordedBy *string
-	CreatedBy          string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// CategoryID is nullable (platform-wide project_categories, ADR
+	// pending) — nil means uncategorized.
+	CategoryID *string
+	CreatedBy  string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // ProjectFields marks which of a Project's optional fields a
@@ -45,6 +48,18 @@ type ProjectFields struct {
 	SurfaceArea      bool
 	StartedAt        bool
 	FinishedAt       bool
+	CategoryID       bool
+}
+
+// ProjectCategory is a platform-wide, platform-admin-managed label
+// ("Construction", "Mining", ...) a project can be tagged with — kept in
+// its own table rather than a CHECK constraint so admins can add or
+// remove entries without a migration.
+type ProjectCategory struct {
+	ID        string
+	Label     string
+	SortOrder int
+	CreatedAt time.Time
 }
 
 type ProgressSnapshot struct {

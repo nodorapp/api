@@ -43,6 +43,10 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 	mux.Handle("POST /projects/{id}/members", requireAuth(http.HandlerFunc(h.addMembership)))
 	mux.Handle("PATCH /projects/{id}/members/{userId}", requireAuth(http.HandlerFunc(h.updateMembershipRole)))
 	mux.Handle("DELETE /projects/{id}/members/{userId}", requireAuth(http.HandlerFunc(h.removeMembership)))
+
+	mux.Handle("GET /project-categories", requireAuth(http.HandlerFunc(h.listProjectCategories)))
+	mux.Handle("POST /project-categories", requireAuth(http.HandlerFunc(h.createProjectCategory)))
+	mux.Handle("DELETE /project-categories/{categoryId}", requireAuth(http.HandlerFunc(h.deleteProjectCategory)))
 }
 
 // --- projects ---
@@ -91,6 +95,7 @@ type projectResponse struct {
 	FinishedAt         *string        `json:"finished_at,omitempty"`
 	LocationRecordedAt *time.Time     `json:"location_recorded_at,omitempty"`
 	LocationRecordedBy *string        `json:"location_recorded_by,omitempty"`
+	CategoryID         *string        `json:"category_id,omitempty"`
 	IsFinished         bool           `json:"is_finished"`
 }
 
@@ -101,6 +106,7 @@ func toProjectResponse(p projects.Project) projectResponse {
 		Latitude: p.Latitude, Longitude: p.Longitude,
 		InvestmentAmount: p.InvestmentAmount, SurfaceArea: p.SurfaceArea,
 		LocationRecordedAt: p.LocationRecordedAt, LocationRecordedBy: p.LocationRecordedBy,
+		CategoryID: p.CategoryID,
 		IsFinished: p.IsFinished,
 	}
 	if p.StartedAt != nil {
@@ -123,6 +129,7 @@ type projectRequest struct {
 	SurfaceArea      *float64       `json:"surface_area"`
 	StartedAt        *string        `json:"started_at"`
 	FinishedAt       *string        `json:"finished_at"`
+	CategoryID       *string        `json:"category_id"`
 	IsFinished       bool           `json:"is_finished"`
 }
 
@@ -148,6 +155,7 @@ func (req projectRequest) toProject() (projects.Project, error) {
 		Latitude: req.Latitude, Longitude: req.Longitude,
 		InvestmentAmount: req.InvestmentAmount, SurfaceArea: req.SurfaceArea,
 		StartedAt: startedAt, FinishedAt: finishedAt,
+		CategoryID: req.CategoryID,
 		IsFinished: req.IsFinished,
 	}, nil
 }
@@ -166,7 +174,7 @@ func parseOptionalDate(s *string) (*time.Time, error) {
 // optionalProjectFields are the JSON keys of projectRequest's fields
 // that UpdateProject only writes when present — see projects.ProjectFields.
 var optionalProjectFields = []string{
-	"address", "latitude", "longitude", "investment_amount", "surface_area", "started_at", "finished_at",
+	"address", "latitude", "longitude", "investment_amount", "surface_area", "started_at", "finished_at", "category_id",
 }
 
 // decodeProjectPatch decodes body into both a typed projectRequest and the
@@ -197,6 +205,7 @@ func decodeProjectPatch(body io.Reader) (projectRequest, projects.ProjectFields,
 		Address: present["address"], Latitude: present["latitude"], Longitude: present["longitude"],
 		InvestmentAmount: present["investment_amount"], SurfaceArea: present["surface_area"],
 		StartedAt: present["started_at"], FinishedAt: present["finished_at"],
+		CategoryID: present["category_id"],
 	}
 	return req, fields, nil
 }
@@ -486,11 +495,64 @@ func (h *Handlers) removeMembership(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// --- project categories ---
+
+type categoryResponse struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	SortOrder int    `json:"sort_order"`
+}
+
+func toCategoryResponse(c projects.ProjectCategory) categoryResponse {
+	return categoryResponse{ID: c.ID, Label: c.Label, SortOrder: c.SortOrder}
+}
+
+func (h *Handlers) listProjectCategories(w http.ResponseWriter, r *http.Request) {
+	list, err := h.service.ListProjectCategories(r.Context())
+	if err != nil {
+		writeProjectError(w, err)
+		return
+	}
+	out := make([]categoryResponse, 0, len(list))
+	for _, c := range list {
+		out = append(out, toCategoryResponse(c))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type createCategoryRequest struct {
+	Label     string `json:"label"`
+	SortOrder int    `json:"sort_order"`
+}
+
+func (h *Handlers) createProjectCategory(w http.ResponseWriter, r *http.Request) {
+	var req createCategoryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Label == "" {
+		http.Error(w, "label is required", http.StatusBadRequest)
+		return
+	}
+	created, err := h.service.CreateProjectCategory(r.Context(), auth.UserIDFromContext(r.Context()), req.Label, req.SortOrder)
+	if err != nil {
+		writeProjectError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toCategoryResponse(created))
+}
+
+func (h *Handlers) deleteProjectCategory(w http.ResponseWriter, r *http.Request) {
+	if err := h.service.DeleteProjectCategory(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("categoryId")); err != nil {
+		writeProjectError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func writeProjectError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, projects.ErrProjectNotFound),
 		errors.Is(err, projects.ErrOrganizationLinkNotFound),
-		errors.Is(err, projects.ErrMembershipNotFound):
+		errors.Is(err, projects.ErrMembershipNotFound),
+		errors.Is(err, projects.ErrCategoryNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, projects.ErrNotAMember),
 		errors.Is(err, projects.ErrPermissionDenied),
@@ -499,7 +561,8 @@ func writeProjectError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case errors.Is(err, projects.ErrAlreadyLinked),
 		errors.Is(err, projects.ErrAlreadyMember),
-		errors.Is(err, projects.ErrLastMember):
+		errors.Is(err, projects.ErrLastMember),
+		errors.Is(err, projects.ErrCategoryInUse):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, projects.ErrInvalidRoleOrScope):
 		http.Error(w, err.Error(), http.StatusBadRequest)

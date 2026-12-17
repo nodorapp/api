@@ -32,7 +32,7 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 const projectColumns = `
 	id::text, organization_id::text, name, coalesce(address, '{}'), latitude, longitude,
 	investment_amount, surface_area, started_at, finished_at, is_finished,
-	location_recorded_at, location_recorded_by::text,
+	location_recorded_at, location_recorded_by::text, category_id::text,
 	created_by::text, created_at, updated_at
 `
 
@@ -40,7 +40,7 @@ func scanProject(row pgx.Row) (projects.Project, error) {
 	var p projects.Project
 	err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.Address, &p.Latitude, &p.Longitude,
 		&p.InvestmentAmount, &p.SurfaceArea, &p.StartedAt, &p.FinishedAt, &p.IsFinished,
-		&p.LocationRecordedAt, &p.LocationRecordedBy,
+		&p.LocationRecordedAt, &p.LocationRecordedBy, &p.CategoryID,
 		&p.CreatedBy, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
@@ -62,10 +62,10 @@ func (r *Repository) CreateProject(ctx context.Context, p projects.Project) (pro
 	}
 
 	row := tx.QueryRow(ctx, `
-		INSERT INTO projects (organization_id, name, address, latitude, longitude, investment_amount, surface_area, started_at, finished_at, created_by)
-		VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10::uuid)
+		INSERT INTO projects (organization_id, name, address, latitude, longitude, investment_amount, surface_area, started_at, finished_at, category_id, created_by)
+		VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10::uuid, $11::uuid)
 		RETURNING `+projectColumns,
-		p.OrganizationID, p.Name, address, p.Latitude, p.Longitude, p.InvestmentAmount, p.SurfaceArea, p.StartedAt, p.FinishedAt, p.CreatedBy,
+		p.OrganizationID, p.Name, address, p.Latitude, p.Longitude, p.InvestmentAmount, p.SurfaceArea, p.StartedAt, p.FinishedAt, p.CategoryID, p.CreatedBy,
 	)
 	out, err := scanProject(row)
 	if err != nil {
@@ -147,6 +147,10 @@ func (r *Repository) UpdateProject(ctx context.Context, projectID string, p proj
 	}
 	if fields.FinishedAt {
 		add("finished_at", p.FinishedAt)
+	}
+	if fields.CategoryID {
+		args = append(args, p.CategoryID)
+		set = append(set, fmt.Sprintf("category_id = $%d::uuid", len(args)))
 	}
 
 	out, err := scanProject(r.pool.QueryRow(ctx, `
@@ -487,6 +491,74 @@ func (r *Repository) DeactivateMembership(ctx context.Context, projectID, userID
 	}
 	if tag.RowsAffected() == 0 {
 		return projects.ErrMembershipNotFound
+	}
+	return nil
+}
+
+const categoryColumns = `id::text, label, sort_order, created_at`
+
+func scanCategory(row pgx.Row) (projects.ProjectCategory, error) {
+	var c projects.ProjectCategory
+	err := row.Scan(&c.ID, &c.Label, &c.SortOrder, &c.CreatedAt)
+	return c, err
+}
+
+func (r *Repository) ListProjectCategories(ctx context.Context) ([]projects.ProjectCategory, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+categoryColumns+` FROM project_categories ORDER BY sort_order`)
+	if err != nil {
+		return nil, fmt.Errorf("listing project categories: %w", err)
+	}
+	defer rows.Close()
+
+	var list []projects.ProjectCategory
+	for rows.Next() {
+		c, err := scanCategory(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning project category: %w", err)
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+func (r *Repository) CreateProjectCategory(ctx context.Context, c projects.ProjectCategory) (projects.ProjectCategory, error) {
+	created, err := scanCategory(r.pool.QueryRow(ctx, `
+		INSERT INTO project_categories (label, sort_order) VALUES ($1, $2)
+		RETURNING `+categoryColumns,
+		c.Label, c.SortOrder,
+	))
+	if err != nil {
+		return projects.ProjectCategory{}, fmt.Errorf("creating project category: %w", err)
+	}
+	return created, nil
+}
+
+func (r *Repository) FindProjectCategoryByID(ctx context.Context, categoryID string) (projects.ProjectCategory, error) {
+	c, err := scanCategory(r.pool.QueryRow(ctx, `SELECT `+categoryColumns+` FROM project_categories WHERE id = $1::uuid`, categoryID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return projects.ProjectCategory{}, projects.ErrCategoryNotFound
+	}
+	if err != nil {
+		return projects.ProjectCategory{}, fmt.Errorf("finding project category: %w", err)
+	}
+	return c, nil
+}
+
+func (r *Repository) DeleteProjectCategory(ctx context.Context, categoryID string) error {
+	var inUse bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE category_id = $1::uuid AND deleted_at IS NULL)`, categoryID).Scan(&inUse); err != nil {
+		return fmt.Errorf("checking project category usage: %w", err)
+	}
+	if inUse {
+		return projects.ErrCategoryInUse
+	}
+
+	tag, err := r.pool.Exec(ctx, `DELETE FROM project_categories WHERE id = $1::uuid`, categoryID)
+	if err != nil {
+		return fmt.Errorf("deleting project category: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return projects.ErrCategoryNotFound
 	}
 	return nil
 }

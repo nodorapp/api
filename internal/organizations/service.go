@@ -146,7 +146,16 @@ func (s *Service) FindSystemRoleID(ctx context.Context, scope, name string) (str
 }
 
 func (s *Service) GetMyProfile(ctx context.Context, userID string) (UserProfile, error) {
-	return s.repo.FindUserProfile(ctx, userID)
+	profile, err := s.repo.FindUserProfile(ctx, userID)
+	if err != nil {
+		return UserProfile{}, err
+	}
+	isAdmin, err := s.repo.IsPlatformAdmin(ctx, userID)
+	if err != nil {
+		return UserProfile{}, fmt.Errorf("checking platform admin status: %w", err)
+	}
+	profile.IsPlatformAdmin = isAdmin
+	return profile, nil
 }
 
 // UpdateMyProfile updates the caller's own profile, including

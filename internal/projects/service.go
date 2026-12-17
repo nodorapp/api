@@ -12,16 +12,17 @@ import (
 // Repository and the permission-checking ports, never on a concrete
 // adapter.
 type Service struct {
-	repo         Repository
-	orgPerms     OrgPermissionChecker
-	projectPerms ProjectPermissionChecker
-	ceilings     CeilingChecker
-	roles        RoleCatalog
-	usage        UsageTracker
+	repo          Repository
+	orgPerms      OrgPermissionChecker
+	projectPerms  ProjectPermissionChecker
+	ceilings      CeilingChecker
+	roles         RoleCatalog
+	usage         UsageTracker
+	platformAdmin PlatformAdminChecker
 }
 
-func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker, roles RoleCatalog, usage UsageTracker) *Service {
-	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings, roles: roles, usage: usage}
+func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker, roles RoleCatalog, usage UsageTracker, platformAdmin PlatformAdminChecker) *Service {
+	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings, roles: roles, usage: usage, platformAdmin: platformAdmin}
 }
 
 // trackUsage records delta against organizationID's assetType counter.
@@ -308,6 +309,42 @@ func (s *Service) requireProjectPermission(ctx context.Context, userID, projectI
 		return fmt.Errorf("checking permission: %w", err)
 	}
 	if !allowed {
+		return ErrPermissionDenied
+	}
+	return nil
+}
+
+// ListProjectCategories is open to any authenticated user — the catalog
+// is platform-wide reference data (not sensitive), needed to populate a
+// category picker on the project create/edit forms.
+func (s *Service) ListProjectCategories(ctx context.Context) ([]ProjectCategory, error) {
+	return s.repo.ListProjectCategories(ctx)
+}
+
+// CreateProjectCategory and DeleteProjectCategory are platform-admin
+// only: the catalog is shared by every organization (unlike observation
+// classifications, which an organization can also define its own of), so
+// there's no per-organization permission to gate this on instead.
+func (s *Service) CreateProjectCategory(ctx context.Context, userID, label string, sortOrder int) (ProjectCategory, error) {
+	if err := s.requirePlatformAdmin(ctx, userID); err != nil {
+		return ProjectCategory{}, err
+	}
+	return s.repo.CreateProjectCategory(ctx, ProjectCategory{Label: label, SortOrder: sortOrder})
+}
+
+func (s *Service) DeleteProjectCategory(ctx context.Context, userID, categoryID string) error {
+	if err := s.requirePlatformAdmin(ctx, userID); err != nil {
+		return err
+	}
+	return s.repo.DeleteProjectCategory(ctx, categoryID)
+}
+
+func (s *Service) requirePlatformAdmin(ctx context.Context, userID string) error {
+	isAdmin, err := s.platformAdmin.IsPlatformAdmin(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("checking platform admin status: %w", err)
+	}
+	if !isAdmin {
 		return ErrPermissionDenied
 	}
 	return nil
