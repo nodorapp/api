@@ -352,16 +352,31 @@ const membershipColumns = `
 	pm.role_id::text, ro.name, pm.is_active, pm.created_at
 `
 
+// AddMembership upserts rather than plain-inserts: project_memberships has
+// a UNIQUE(project_id, user_id) with no partial-active exception, so a
+// previously-removed member (is_active = false) would otherwise permanently
+// collide with that constraint and could never be re-added. Reactivating a
+// still-active row is refused the same way a fresh duplicate would be: the
+// UPDATE's WHERE clause only matches an inactive row, so an active one
+// leaves RETURNING empty (pgx.ErrNoRows) rather than silently re-granting
+// access.
 func (r *Repository) AddMembership(ctx context.Context, m projects.Membership) (projects.Membership, error) {
 	var out projects.Membership
 	err := r.pool.QueryRow(ctx, `
-		WITH inserted AS (
+		WITH upserted AS (
 			INSERT INTO project_memberships (project_id, user_id, organization_id, project_organization_id, role_id)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, nullif($4, '')::uuid, $5::uuid)
+			ON CONFLICT (project_id, user_id) DO UPDATE SET
+				organization_id = EXCLUDED.organization_id,
+				project_organization_id = EXCLUDED.project_organization_id,
+				role_id = EXCLUDED.role_id,
+				is_active = true,
+				disabled_by = NULL
+			WHERE project_memberships.is_active = false
 			RETURNING *
 		)
 		SELECT `+membershipColumns+`
-		FROM inserted pm
+		FROM upserted pm
 		JOIN users u ON u.id = pm.user_id
 		JOIN roles ro ON ro.id = pm.role_id
 	`, m.ProjectID, m.UserID, m.OrganizationID, m.OrganizationLinkID, m.RoleID).Scan(
@@ -369,7 +384,7 @@ func (r *Repository) AddMembership(ctx context.Context, m projects.Membership) (
 		&out.OrganizationID, &out.OrganizationLinkID, &out.RoleID, &out.RoleName, &out.IsActive, &out.CreatedAt,
 	)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return projects.Membership{}, projects.ErrAlreadyMember
 		}
 		if isTriggerRejection(err) {

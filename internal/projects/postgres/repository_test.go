@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -172,6 +173,99 @@ func TestRepository_ListMemberships_ExcludesInactiveMembers(t *testing.T) {
 	}
 	if len(after) != 1 || after[0].UserID != creatorID {
 		t.Fatalf("expected only the creator's membership after removal, got %+v", after)
+	}
+}
+
+// TestRepository_AddMembership_ReactivatesARemovedMember guards a real bug:
+// project_memberships has UNIQUE(project_id, user_id) with no partial-active
+// exception, so a plain INSERT would permanently collide once a member had
+// ever been removed, blocking them from ever rejoining the project.
+func TestRepository_AddMembership_ReactivatesARemovedMember(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, creatorID := seedOrgAndUser(t, pool)
+
+	p, err := repo.CreateProject(ctx, projects.Project{OrganizationID: orgID, Name: "Tower", CreatedBy: creatorID})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	var secondUserID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO users (firebase_uid, email, display_name) VALUES ('fb-second', 'second@example.com', 'Second User') RETURNING id::text`,
+	).Scan(&secondUserID); err != nil {
+		t.Fatalf("seeding second user: %v", err)
+	}
+	var collaboratorRoleID, inspectorRoleID string
+	if err := pool.QueryRow(ctx,
+		`SELECT id::text FROM roles WHERE organization_id IS NULL AND scope = 'project' AND name = 'collaborator'`,
+	).Scan(&collaboratorRoleID); err != nil {
+		t.Fatalf("finding collaborator role: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT id::text FROM roles WHERE organization_id IS NULL AND scope = 'project' AND name = 'inspector'`,
+	).Scan(&inspectorRoleID); err != nil {
+		t.Fatalf("finding inspector role: %v", err)
+	}
+
+	if _, err := repo.AddMembership(ctx, projects.Membership{
+		ProjectID: p.ID, UserID: secondUserID, OrganizationID: orgID, RoleID: collaboratorRoleID,
+	}); err != nil {
+		t.Fatalf("AddMembership: %v", err)
+	}
+	if err := repo.DeactivateMembership(ctx, p.ID, secondUserID, creatorID); err != nil {
+		t.Fatalf("DeactivateMembership: %v", err)
+	}
+
+	// Re-adding with a different role must succeed (not ErrAlreadyMember)
+	// and must actually reactivate with that new role, not the stale one.
+	reactivated, err := repo.AddMembership(ctx, projects.Membership{
+		ProjectID: p.ID, UserID: secondUserID, OrganizationID: orgID, RoleID: inspectorRoleID,
+	})
+	if err != nil {
+		t.Fatalf("AddMembership (re-add): %v", err)
+	}
+	if !reactivated.IsActive {
+		t.Error("expected the reactivated membership to be active")
+	}
+	if reactivated.RoleID != inspectorRoleID {
+		t.Errorf("RoleID = %q, want %q (the new role, not the stale one)", reactivated.RoleID, inspectorRoleID)
+	}
+
+	found, err := repo.FindMembership(ctx, p.ID, secondUserID)
+	if err != nil {
+		t.Fatalf("FindMembership: %v", err)
+	}
+	if !found.IsActive {
+		t.Error("expected FindMembership to see the reactivated membership as active")
+	}
+}
+
+// TestRepository_AddMembership_RefusesWhenAlreadyActive guards the other
+// side of the same upsert: a conflict on an already-active row must still
+// be reported as ErrAlreadyMember, not silently reapplied.
+func TestRepository_AddMembership_RefusesWhenAlreadyActive(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, creatorID := seedOrgAndUser(t, pool)
+
+	p, err := repo.CreateProject(ctx, projects.Project{OrganizationID: orgID, Name: "Tower", CreatedBy: creatorID})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	var collaboratorRoleID string
+	if err := pool.QueryRow(ctx,
+		`SELECT id::text FROM roles WHERE organization_id IS NULL AND scope = 'project' AND name = 'collaborator'`,
+	).Scan(&collaboratorRoleID); err != nil {
+		t.Fatalf("finding collaborator role: %v", err)
+	}
+
+	_, err = repo.AddMembership(ctx, projects.Membership{
+		ProjectID: p.ID, UserID: creatorID, OrganizationID: orgID, RoleID: collaboratorRoleID,
+	})
+	if !errors.Is(err, projects.ErrAlreadyMember) {
+		t.Fatalf("AddMembership error = %v, want ErrAlreadyMember", err)
 	}
 }
 
