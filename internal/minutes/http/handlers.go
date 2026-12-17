@@ -51,12 +51,16 @@ type minuteResponse struct {
 	IsFinished   bool                  `json:"is_finished"`
 	Points       []pointResponse       `json:"points,omitempty"`
 	Participants []participantResponse `json:"participants,omitempty"`
+	// ParticipantCount is always right, whether or not Participants was
+	// filled in — see ChecklistTemplate.ItemCount's comment for why the
+	// list endpoint needs this instead of len(Participants).
+	ParticipantCount int `json:"participant_count"`
 }
 
 func toMinuteResponse(m minutes.Minute, points []minutes.MinutePoint, participants []minutes.MinuteParticipant) minuteResponse {
 	resp := minuteResponse{
 		ID: m.ID, ProjectID: m.ProjectID, Version: m.Version, IsCurrent: m.IsCurrent,
-		Topic: m.Topic, IsFinished: m.IsFinished,
+		Topic: m.Topic, IsFinished: m.IsFinished, ParticipantCount: m.ParticipantCount,
 	}
 	for _, p := range points {
 		resp.Points = append(resp.Points, pointResponse{Point: p.Point, Conclusion: p.Conclusion})
@@ -65,6 +69,9 @@ func toMinuteResponse(m minutes.Minute, points []minutes.MinutePoint, participan
 		resp.Participants = append(resp.Participants, participantResponse{
 			UserID: p.UserID, Email: p.UserEmail, Name: p.UserName, OrganizationID: p.OrganizationID, Signed: p.Signed,
 		})
+	}
+	if participants != nil {
+		resp.ParticipantCount = len(participants)
 	}
 	return resp
 }

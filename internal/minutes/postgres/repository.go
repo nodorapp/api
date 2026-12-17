@@ -183,7 +183,55 @@ func (r *Repository) ListMinutesByProject(ctx context.Context, projectID string)
 		}
 		list = append(list, m)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	counts, err := r.countMinuteParticipants(ctx, minuteIDs(list))
+	if err != nil {
+		return nil, fmt.Errorf("counting minute participants: %w", err)
+	}
+	for i := range list {
+		list[i].ParticipantCount = counts[list[i].ID]
+	}
+	return list, nil
+}
+
+func minuteIDs(list []minutes.Minute) []string {
+	ids := make([]string, len(list))
+	for i, m := range list {
+		ids[i] = m.ID
+	}
+	return ids
+}
+
+// countMinuteParticipants returns each minute's participant count in one
+// query — ListMinutesByProject's caller wants a per-minute count, not the
+// N+1 queries looping ListMinuteParticipants would cost.
+func (r *Repository) countMinuteParticipants(ctx context.Context, minuteIDs []string) (map[string]int, error) {
+	counts := make(map[string]int, len(minuteIDs))
+	if len(minuteIDs) == 0 {
+		return counts, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT minute_id::text, count(*)
+		FROM minute_participants
+		WHERE minute_id::text = ANY($1)
+		GROUP BY minute_id`, minuteIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		counts[id] = count
+	}
+	return counts, rows.Err()
 }
 
 func (r *Repository) FinishMinute(ctx context.Context, minuteID string) error {

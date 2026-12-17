@@ -19,6 +19,13 @@ type Minute struct {
 	IsArchived bool
 	CreatedBy  string
 	CreatedAt  time.Time
+	// ParticipantCount is populated only by ListMinutesByProject, the
+	// same way ChecklistTemplate.ItemCount is: that listing skips each
+	// minute's full participants, so it needs a count computed
+	// separately without shipping every participant. Every other path
+	// returns real participants, so callers there should use
+	// len(participants) instead of this.
+	ParticipantCount int
 }
 
 type MinutePoint struct {
