@@ -49,12 +49,20 @@ type templateResponse struct {
 	IsMaster       bool     `json:"is_master"`
 	IsArchived     bool     `json:"is_archived"`
 	Items          []string `json:"items,omitempty"`
+	// ItemCount is always right, whether or not Items was filled in — the
+	// list endpoint omits Items to stay light (no per-item text for every
+	// template in an org), but still needs a count to show in that list.
+	ItemCount int `json:"item_count"`
 }
 
 func toTemplateResponse(t checklists.ChecklistTemplate, items []checklists.ChecklistTemplateItem) templateResponse {
 	resp := templateResponse{
 		ID: t.ID, OrganizationID: t.OrganizationID, RootUUID: t.RootUUID, Version: t.Version,
 		IsCurrent: t.IsCurrent, Name: t.Name, Norm: t.Norm, IsMaster: t.IsMaster, IsArchived: t.IsArchived,
+		ItemCount: t.ItemCount,
+	}
+	if items != nil {
+		resp.ItemCount = len(items)
 	}
 	for _, i := range items {
 		resp.Items = append(resp.Items, i.Concept)

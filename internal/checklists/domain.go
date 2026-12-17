@@ -28,6 +28,13 @@ type ChecklistTemplate struct {
 	IsArchived            bool
 	CreatedBy             string
 	CreatedAt             time.Time
+	// ItemCount is populated only by ListVisibleTemplates, which doesn't
+	// load each template's full items (that's one row per template item,
+	// for what's meant to be a lightweight list) — it still needs a count
+	// to show in that list without the API shipping every item's text.
+	// Every other path that returns a template also returns its real
+	// items, so callers there should use len(items) instead of this.
+	ItemCount int
 }
 
 type ChecklistTemplateItem struct {

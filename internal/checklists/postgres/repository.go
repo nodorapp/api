@@ -148,7 +148,55 @@ func (r *Repository) ListVisibleTemplates(ctx context.Context, organizationID st
 		}
 		list = append(list, t)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	counts, err := r.countTemplateItems(ctx, templateIDs(list))
+	if err != nil {
+		return nil, fmt.Errorf("counting template items: %w", err)
+	}
+	for i := range list {
+		list[i].ItemCount = counts[list[i].ID]
+	}
+	return list, nil
+}
+
+func templateIDs(templates []checklists.ChecklistTemplate) []string {
+	ids := make([]string, len(templates))
+	for i, t := range templates {
+		ids[i] = t.ID
+	}
+	return ids
+}
+
+// countTemplateItems returns how many items each of the given templates
+// has, in one query — ListVisibleTemplates's caller wants a count per
+// template, not the N+1 queries looping ListTemplateItems would cost.
+func (r *Repository) countTemplateItems(ctx context.Context, templateIDs []string) (map[string]int, error) {
+	counts := make(map[string]int, len(templateIDs))
+	if len(templateIDs) == 0 {
+		return counts, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT checklist_template_id::text, count(*)
+		FROM checklist_template_items
+		WHERE checklist_template_id::text = ANY($1)
+		GROUP BY checklist_template_id`, templateIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		counts[id] = count
+	}
+	return counts, rows.Err()
 }
 
 func (r *Repository) CreateTemplateVersion(ctx context.Context, previous, next checklists.ChecklistTemplate, items []checklists.ChecklistTemplateItem) (checklists.ChecklistTemplate, []checklists.ChecklistTemplateItem, error) {
