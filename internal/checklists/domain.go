@@ -63,14 +63,19 @@ type Checklist struct {
 	IsArchived          bool
 	CreatedBy           string
 	CreatedAt           time.Time
-	// ItemCount and CheckedCount are populated only by
+	// ItemCount, CheckedCount and PassedCount are populated only by
 	// ListChecklistsByProject, the same way ChecklistTemplate.ItemCount
 	// is: that listing skips each checklist's full items, so it needs
-	// counts computed separately to show progress ("3 of 5 checked")
-	// without shipping every item. Every other path returns real items,
-	// so callers there should derive counts from those instead.
+	// counts computed separately without shipping every item. Every other
+	// path returns real items, so callers there should derive counts from
+	// those instead. CheckedCount (items with Passes filled in, pass or
+	// fail) is completion progress; PassedCount is compliance — a
+	// finished checklist can be CheckedCount == ItemCount while
+	// PassedCount < ItemCount, so the two must stay visibly distinct
+	// rather than collapsed into one "X/Y" a reader could take either way.
 	ItemCount    int
 	CheckedCount int
+	PassedCount  int
 }
 
 // ChecklistItem is one row of a filled checklist, copied from the

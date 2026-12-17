@@ -400,7 +400,7 @@ func (r *Repository) ListChecklistsByProject(ctx context.Context, projectID stri
 	}
 	for i := range list {
 		c := counts[list[i].ID]
-		list[i].ItemCount, list[i].CheckedCount = c.total, c.checked
+		list[i].ItemCount, list[i].CheckedCount, list[i].PassedCount = c.total, c.checked, c.passed
 	}
 	return list, nil
 }
@@ -416,19 +416,23 @@ func checklistIDs(list []checklists.Checklist) []string {
 type itemCounts struct {
 	total   int
 	checked int
+	passed  int
 }
 
-// countChecklistItems returns each checklist's total item count and how
-// many of those are checked (Passes filled in), in one query —
-// ListChecklistsByProject's caller wants per-checklist progress, not the
-// N+1 queries looping ListChecklistItems would cost.
+// countChecklistItems returns each checklist's total item count,
+// how many of those are checked (Passes filled in, pass or fail — progress),
+// and how many passed (compliance), in one query — ListChecklistsByProject's
+// caller wants both per-checklist, not the N+1 queries looping
+// ListChecklistItems would cost. Keeping checked and passed separate
+// matters: a finished checklist can have every item checked but not every
+// item passed, and collapsing those into one count would hide that.
 func (r *Repository) countChecklistItems(ctx context.Context, checklistIDs []string) (map[string]itemCounts, error) {
 	counts := make(map[string]itemCounts, len(checklistIDs))
 	if len(checklistIDs) == 0 {
 		return counts, nil
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT checklist_id::text, count(*), count(passes)
+		SELECT checklist_id::text, count(*), count(passes), count(*) FILTER (WHERE passes)
 		FROM checklist_items
 		WHERE checklist_id::text = ANY($1)
 		GROUP BY checklist_id`, checklistIDs)
@@ -440,7 +444,7 @@ func (r *Repository) countChecklistItems(ctx context.Context, checklistIDs []str
 	for rows.Next() {
 		var id string
 		var c itemCounts
-		if err := rows.Scan(&id, &c.total, &c.checked); err != nil {
+		if err := rows.Scan(&id, &c.total, &c.checked, &c.passed); err != nil {
 			return nil, err
 		}
 		counts[id] = c
