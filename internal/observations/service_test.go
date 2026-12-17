@@ -255,9 +255,38 @@ func (f fakePlanFeatures) HasFeature(ctx context.Context, organizationID, featur
 	return json.RawMessage("true"), true, nil
 }
 
+// fakeProjectLookup resolves a project to a fixed organization for tests
+// that need ConfirmObservationMediaUpload's usage tracking to find one —
+// unset entries resolve to "", which trackUsage's caller treats as "skip
+// tracking" (see Service.ConfirmObservationMediaUpload).
+type fakeProjectLookup struct {
+	orgByProject map[string]string
+}
+
+func (f fakeProjectLookup) FindProjectOrganizationID(ctx context.Context, projectID string) (string, error) {
+	return f.orgByProject[projectID], nil
+}
+
+// fakeUsageTracker is an in-memory UsageTracker — most tests only need
+// Service's calls to it not to fail, not to assert on billing semantics
+// (that's billing/postgres's own IncrementUsage tests); the one that does
+// (TestService_ConfirmObservationMediaUpload_TracksUsage) uses its deltas.
+type fakeUsageTracker struct {
+	deltas map[string]int // "organizationID|assetType" -> running total
+}
+
+func (f *fakeUsageTracker) IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error {
+	if f.deltas == nil {
+		f.deltas = map[string]int{}
+	}
+	f.deltas[organizationID+"|"+assetType] += delta
+	return nil
+}
+
 func newTestService(repo Repository, members map[string]bool, granted map[string]bool) *Service {
 	return NewService(repo, fakeMembers{members: members}, fakePerms{granted: granted}, fakeStorage{},
-		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{})
+		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{},
+		fakeProjectLookup{orgByProject: map[string]string{"project-1": "org-1"}}, &fakeUsageTracker{})
 }
 
 func TestService_CreateObservation_RequiresPermission(t *testing.T) {
@@ -364,6 +393,34 @@ func TestService_RequestAndConfirmObservationMediaUpload(t *testing.T) {
 	}
 }
 
+func TestService_ConfirmObservationMediaUpload_TracksUsage(t *testing.T) {
+	repo := newFakeRepository()
+	usage := &fakeUsageTracker{}
+	svc := NewService(repo, fakeMembers{}, fakePerms{granted: map[string]bool{"user-1|project-1|observation.create": true}}, fakeStorage{},
+		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{},
+		fakeProjectLookup{orgByProject: map[string]string{"project-1": "org-1"}}, usage)
+
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil, "")
+	if err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+	asset, _, err := svc.RequestObservationMediaUpload(context.Background(), "user-1", o.ID, "image/jpeg", 4*1024*1024, "mobile", "closeup", nil, nil)
+	if err != nil {
+		t.Fatalf("RequestObservationMediaUpload: %v", err)
+	}
+	if _, err := svc.ConfirmObservationMediaUpload(context.Background(), "user-1", asset.ID); err != nil {
+		t.Fatalf("ConfirmObservationMediaUpload: %v", err)
+	}
+
+	if got := usage.deltas["org-1|photo_report"]; got != 1 {
+		t.Errorf("usage delta for org-1|photo_report = %d, want 1", got)
+	}
+	const photoSizeBytes = 4 * 1024 * 1024
+	if got := usage.deltas["org-1|storage_gb"]; got != photoSizeBytes {
+		t.Errorf("usage delta for org-1|storage_gb = %d, want %d (raw bytes, not whole GB)", got, photoSizeBytes)
+	}
+}
+
 func TestService_CreateDocument_RequiresUploadPermission(t *testing.T) {
 	repo := newFakeRepository()
 	svc := newTestService(repo, nil, nil)
@@ -434,7 +491,7 @@ func TestService_ListClassifications_FallsBackToPlatformDefault(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{},
 		fakeOrgMembers{members: map[string]bool{"user-1|org-1": true}},
-		fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{})
+		fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{}, fakeProjectLookup{}, &fakeUsageTracker{})
 
 	platform, _ := repo.CreateClassification(context.Background(), ObservationClassification{Label: "Minor", SortOrder: 1})
 
@@ -460,7 +517,7 @@ func TestService_ListClassifications_FallsBackToPlatformDefault(t *testing.T) {
 
 func TestService_ListClassifications_RequiresOrgMembership(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{})
+	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{}, fakeProjectLookup{}, &fakeUsageTracker{})
 
 	if _, err := svc.ListClassifications(context.Background(), "stranger", "org-1"); !errors.Is(err, ErrNotAnOrgMember) {
 		t.Fatalf("expected ErrNotAnOrgMember, got %v", err)
@@ -470,7 +527,7 @@ func TestService_ListClassifications_RequiresOrgMembership(t *testing.T) {
 func TestService_CreateClassification_PlatformRequiresPlatformAdmin(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{}, fakeOrgPerms{},
-		fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePlanFeatures{})
+		fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePlanFeatures{}, fakeProjectLookup{}, &fakeUsageTracker{})
 
 	if _, err := svc.CreateClassification(context.Background(), "user-1", nil, "Severe", 6); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("expected ErrPermissionDenied for a non-platform-admin, got %v", err)
@@ -490,7 +547,7 @@ func TestService_CreateClassification_OrgDoesNotRequirePlanFeatureYet(t *testing
 	freeOrgID := "org-2"
 	freeGranted := map[string]bool{"user-1|org-2|observation_classification.manage": true}
 	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{},
-		fakeOrgPerms{granted: freeGranted}, fakePlatformAdmin{}, fakePlanFeatures{})
+		fakeOrgPerms{granted: freeGranted}, fakePlatformAdmin{}, fakePlanFeatures{}, fakeProjectLookup{}, &fakeUsageTracker{})
 	if _, err := svc.CreateClassification(context.Background(), "user-1", &freeOrgID, "Custom", 1); err != nil {
 		t.Fatalf("expected an org without the plan feature to still create its own classification, got %v", err)
 	}
@@ -500,7 +557,8 @@ func TestService_DeleteClassification_RefusesWhileInUse(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakeMembers{members: map[string]bool{"user-1|project-1": true}},
 		fakePerms{granted: map[string]bool{"user-1|project-1|observation.create": true}}, fakeStorage{},
-		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePlanFeatures{})
+		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePlanFeatures{},
+		fakeProjectLookup{}, &fakeUsageTracker{})
 
 	level, err := svc.CreateClassification(context.Background(), "admin-1", nil, "Minor", 1)
 	if err != nil {

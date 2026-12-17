@@ -120,27 +120,38 @@ func main() {
 
 	rbacService := rbac.NewService(rbacpg.NewRepository(pool))
 	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService)
-	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService})
 
-	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
-
+	// Built right after orgsService/rbacService, and before projectsService:
+	// billingService itself depends on orgsService (ADR-0016's one-way
+	// module dependency), so projectsService — which now depends on
+	// billingService for usage tracking (ADR-0010) — has to be built after
+	// it, not before.
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
 	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, stripeClient, stripeClient, cfg.APIBaseURL)
 
-	// Built after billingService: observation classification management
-	// gates an organization's own custom list on billingService.HasFeature
-	// (ADR-0010's custom_observation_classifications plan feature).
+	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService}, billingService)
+
+	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
+
+	// Built after billingService/projectsService: observation
+	// classification management gates an organization's own custom list on
+	// billingService.HasFeature (ADR-0010's custom_observation_classifications
+	// plan feature), and a confirmed photo upload's usage tracking needs
+	// projectsService to resolve the project's owning organization.
 	observationsService := observations.NewService(observationspg.NewRepository(pool), projectsService, rbacService, spacesClient,
-		orgsService, rbacService, rbacService, billingService)
+		orgsService, rbacService, rbacService, billingService, projectsService, billingService)
 
 	// Built after orgsService/billingService: a brand-new user's first
-	// login provisions their starting organization and free subscription
-	// (sessions.Service.Login), so sessions depends on both of them here.
+	// login provisions their starting organization, free subscription, and
+	// owner-membership usage tracking (sessions.Service.Login) — the usage
+	// increment has to happen here, not inside organizations.Service
+	// itself, for the same circular-dependency reason noted above.
 	sessionsService := sessions.NewService(
 		sessionspg.NewRepository(pool),
 		firebaseVerifierAdapter{firebaseVerifier},
 		accessTokens,
 		orgsService,
+		billingService,
 		billingService,
 	)
 

@@ -17,10 +17,19 @@ type Service struct {
 	projectPerms ProjectPermissionChecker
 	ceilings     CeilingChecker
 	roles        RoleCatalog
+	usage        UsageTracker
 }
 
-func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker, roles RoleCatalog) *Service {
-	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings, roles: roles}
+func NewService(repo Repository, orgPerms OrgPermissionChecker, projectPerms ProjectPermissionChecker, ceilings CeilingChecker, roles RoleCatalog, usage UsageTracker) *Service {
+	return &Service{repo: repo, orgPerms: orgPerms, projectPerms: projectPerms, ceilings: ceilings, roles: roles, usage: usage}
+}
+
+// trackUsage records delta against organizationID's assetType counter.
+// Tracking only (see UsageTracker) — a failure is swallowed, never
+// propagated to the caller, so a billing-side hiccup can never fail the
+// real action (creating or deleting a project) it's attached to.
+func (s *Service) trackUsage(ctx context.Context, organizationID, assetType string, delta int) {
+	_ = s.usage.IncrementUsage(ctx, organizationID, assetType, delta)
 }
 
 // CreateProject requires 'project.create' in organizationID (ADR-0025:
@@ -35,7 +44,12 @@ func (s *Service) CreateProject(ctx context.Context, userID, organizationID stri
 	}
 	p.OrganizationID = organizationID
 	p.CreatedBy = userID
-	return s.repo.CreateProject(ctx, p)
+	created, err := s.repo.CreateProject(ctx, p)
+	if err != nil {
+		return Project{}, err
+	}
+	s.trackUsage(ctx, organizationID, "project", 1)
+	return created, nil
 }
 
 func (s *Service) GetProject(ctx context.Context, userID, projectID string) (Project, error) {
@@ -82,7 +96,15 @@ func (s *Service) DeleteProject(ctx context.Context, userID, projectID string) e
 	if err := s.requireProjectPermission(ctx, userID, projectID, "project.delete"); err != nil {
 		return err
 	}
-	return s.repo.SoftDeleteProject(ctx, projectID)
+	organizationID, err := s.FindProjectOrganizationID(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.SoftDeleteProject(ctx, projectID); err != nil {
+		return err
+	}
+	s.trackUsage(ctx, organizationID, "project", -1)
+	return nil
 }
 
 // AddProgressSnapshot requires 'project.log_progress' — deliberately not

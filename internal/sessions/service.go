@@ -21,12 +21,13 @@ type Service struct {
 	tokens        AccessTokenIssuer
 	organizations OrganizationProvisioner
 	subscriptions SubscriptionSeeder
+	usage         UsageTracker
 }
 
-func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder) *Service {
+func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder, usage UsageTracker) *Service {
 	return &Service{
 		repo: repo, firebase: firebase, tokens: tokens,
-		organizations: organizations, subscriptions: subscriptions,
+		organizations: organizations, subscriptions: subscriptions, usage: usage,
 	}
 }
 
@@ -63,6 +64,9 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		if err := s.subscriptions.SeedFreeSubscription(ctx, organizationID); err != nil {
 			return LoginResult{}, fmt.Errorf("seeding free subscription: %w", err)
 		}
+		// Tracking only — see UsageTracker; a failure here must never
+		// fail the login that successfully created the account and org.
+		_ = s.usage.IncrementUsage(ctx, organizationID, "user", 1)
 	}
 
 	refreshToken, refreshHash, err := newRefreshToken()

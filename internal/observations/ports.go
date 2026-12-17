@@ -25,6 +25,22 @@ type Storage interface {
 	PresignDownload(ctx context.Context, key string) (string, error)
 }
 
+// ProjectLookup resolves a project's owning organization, so a media
+// upload's usage can be tracked against the right organization's billing
+// counters. Implemented by projects.Service.
+type ProjectLookup interface {
+	FindProjectOrganizationID(ctx context.Context, projectID string) (string, error)
+}
+
+// UsageTracker records a confirmed photo upload against the owning
+// organization's billing usage counters (ADR-0010) — tracking only, for
+// now: a failure here never fails the upload confirmation it's attached
+// to (no enforcement is wired yet; see billing.Service.CheckEntitlement,
+// still uncalled by any module). Implemented by billing.Service.
+type UsageTracker interface {
+	IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error
+}
+
 // OrgMembershipChecker is the read gate for listing an organization's
 // visible observation classifications. Implemented by
 // organizations.Service.

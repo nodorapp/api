@@ -270,12 +270,28 @@ func (f fakeRoleCatalog) ListAssignableRoles(ctx context.Context, organizationID
 	return f.rolesByOrg[organizationID], nil
 }
 
+// fakeUsageTracker is an in-memory UsageTracker — these tests only need
+// Service's calls to it not to fail, not to assert on billing semantics
+// (that's billing/postgres's own IncrementUsage tests).
+type fakeUsageTracker struct {
+	deltas map[string]int // "organizationID|assetType" -> running total
+}
+
+func newFakeUsageTracker() *fakeUsageTracker {
+	return &fakeUsageTracker{deltas: map[string]int{}}
+}
+
+func (f *fakeUsageTracker) IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error {
+	f.deltas[organizationID+"|"+assetType] += delta
+	return nil
+}
+
 func newTestService(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool) *Service {
 	return newTestServiceWithRoles(repo, orgGranted, projectGranted, within, nil)
 }
 
 func newTestServiceWithRoles(repo Repository, orgGranted, projectGranted map[string]bool, within map[string]map[string]bool, rolesByOrg map[string][]AssignableRole) *Service {
-	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within}, fakeRoleCatalog{rolesByOrg: rolesByOrg})
+	return NewService(repo, fakeOrgPermissionChecker{granted: orgGranted}, fakeProjectPermissionChecker{granted: projectGranted}, fakeCeilingChecker{withinOf: within}, fakeRoleCatalog{rolesByOrg: rolesByOrg}, newFakeUsageTracker())
 }
 
 func TestService_CreateProject_RequiresOrgPermission(t *testing.T) {
@@ -303,6 +319,42 @@ func TestService_CreateProject_CreatorBecomesManager(t *testing.T) {
 	}
 	if m.RoleName != "manager" {
 		t.Errorf("creator role = %s, want manager", m.RoleName)
+	}
+}
+
+func TestService_CreateProject_TracksUsage(t *testing.T) {
+	repo := newFakeRepository()
+	usage := newFakeUsageTracker()
+	svc := NewService(repo, fakeOrgPermissionChecker{granted: map[string]bool{"user-1|org-1|project.create": true}},
+		fakeProjectPermissionChecker{}, fakeCeilingChecker{}, fakeRoleCatalog{}, usage)
+
+	if _, err := svc.CreateProject(context.Background(), "user-1", "org-1", Project{Name: "Tower"}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if got := usage.deltas["org-1|project"]; got != 1 {
+		t.Errorf("usage delta for org-1|project = %d, want 1", got)
+	}
+}
+
+func TestService_DeleteProject_TracksUsage(t *testing.T) {
+	repo := newFakeRepository()
+	usage := newFakeUsageTracker()
+	svc := NewService(repo, fakeOrgPermissionChecker{granted: map[string]bool{"user-1|org-1|project.create": true}},
+		fakeProjectPermissionChecker{granted: map[string]bool{"user-1|project-1|project.delete": true}}, fakeCeilingChecker{}, fakeRoleCatalog{}, usage)
+
+	// fakeRepository.nextID is a deterministic counter starting at 1, so a
+	// fresh repo's first created project is always "project-1" — matching
+	// the permission check granted above.
+	p, err := svc.CreateProject(context.Background(), "user-1", "org-1", Project{Name: "Tower"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	if err := svc.DeleteProject(context.Background(), "user-1", p.ID); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	if got := usage.deltas["org-1|project"]; got != 0 {
+		t.Errorf("usage delta for org-1|project = %d, want 0 (created then deleted)", got)
 	}
 }
 

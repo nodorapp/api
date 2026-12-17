@@ -44,13 +44,24 @@ type Service struct {
 	orgPerms      OrgPermissionChecker
 	platformAdmin PlatformAdminChecker
 	planFeatures  PlanFeatureChecker
+	projects      ProjectLookup
+	usage         UsageTracker
 }
 
-func NewService(repo Repository, members ProjectMembershipChecker, perms ProjectPermissionChecker, storage Storage, orgMembers OrgMembershipChecker, orgPerms OrgPermissionChecker, platformAdmin PlatformAdminChecker, planFeatures PlanFeatureChecker) *Service {
+func NewService(repo Repository, members ProjectMembershipChecker, perms ProjectPermissionChecker, storage Storage, orgMembers OrgMembershipChecker, orgPerms OrgPermissionChecker, platformAdmin PlatformAdminChecker, planFeatures PlanFeatureChecker, projects ProjectLookup, usage UsageTracker) *Service {
 	return &Service{
 		repo: repo, members: members, perms: perms, storage: storage,
 		orgMembers: orgMembers, orgPerms: orgPerms, platformAdmin: platformAdmin, planFeatures: planFeatures,
+		projects: projects, usage: usage,
 	}
+}
+
+// trackUsage records delta against organizationID's assetType counter.
+// Tracking only (see UsageTracker) — a failure is swallowed, never
+// propagated to the caller, so a billing-side hiccup can never fail the
+// real action (confirming a photo upload) it's attached to.
+func (s *Service) trackUsage(ctx context.Context, organizationID, assetType string, delta int) {
+	_ = s.usage.IncrementUsage(ctx, organizationID, assetType, delta)
 }
 
 // CreateObservation creates an observation. createdFrom should be
@@ -180,6 +191,15 @@ func (s *Service) ConfirmObservationMediaUpload(ctx context.Context, userID, med
 		return MediaAsset{}, err
 	}
 	asset.Status = MediaStatusAvailable
+
+	if organizationID, err := s.projects.FindProjectOrganizationID(ctx, observation.ProjectID); err == nil {
+		s.trackUsage(ctx, organizationID, "photo_report", 1)
+		// storage_gb is tracked in raw bytes, not whole GB: a per-photo
+		// increment is typically a few MB, which would round down to 0
+		// forever if the counter moved in whole-GB units (see billing's
+		// usageCounterAmount, which seeds the baseline the same way).
+		s.trackUsage(ctx, organizationID, "storage_gb", int(asset.SizeBytes))
+	}
 	return asset, nil
 }
 

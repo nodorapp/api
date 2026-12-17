@@ -185,6 +185,7 @@ func (r *Repository) UpsertSubscription(ctx context.Context, s billing.Subscript
 			if limit == nil {
 				continue // unlimited: no baseline counter needed
 			}
+			amount := usageCounterAmount(assetType, *limit)
 			// There's no unique index to upsert against (usage_counters
 			// intentionally allows several grant rows per org+asset_type —
 			// see billing.Repository's own comment), so the single
@@ -201,12 +202,12 @@ func (r *Repository) UpsertSubscription(ctx context.Context, s billing.Subscript
 				return billing.Subscription{}, fmt.Errorf("finding baseline usage counter %s: %w", column, err)
 			}
 			if existingID != "" {
-				_, err = tx.Exec(ctx, `UPDATE usage_counters SET amount = $2 WHERE id = $1::uuid`, existingID, *limit)
+				_, err = tx.Exec(ctx, `UPDATE usage_counters SET amount = $2 WHERE id = $1::uuid`, existingID, amount)
 			} else {
 				_, err = tx.Exec(ctx, `
 					INSERT INTO usage_counters (organization_id, asset_type, amount, purchase_id)
 					VALUES ($1::uuid, $2, $3, NULL)
-				`, updated.OrganizationID, assetType, *limit)
+				`, updated.OrganizationID, assetType, amount)
 			}
 			if err != nil {
 				return billing.Subscription{}, fmt.Errorf("upserting usage counter %s: %w", column, err)
@@ -218,6 +219,26 @@ func (r *Repository) UpsertSubscription(ctx context.Context, s billing.Subscript
 		return billing.Subscription{}, fmt.Errorf("committing subscription upsert: %w", err)
 	}
 	return updated, nil
+}
+
+// bytesPerGB converts a plan's storage_limit_gb (whole gigabytes) into the
+// unit usage_counters.amount/used actually track for AssetTypeStorageGB.
+// A per-photo increment is typically a few MB — tracking in whole GB would
+// round every single increment down to 0 and the counter would never
+// move — so storage is the one asset type tracked in raw bytes
+// internally; converting back to GB for display is left to whatever
+// later reads it (nothing does yet — see ADR note in the increment
+// call site), the same way amount's unit for every other asset type is
+// "whichever unit that asset type's plan column is already in".
+const bytesPerGB = 1 << 30
+
+// usageCounterAmount converts a plan's raw limit value into the unit
+// usage_counters.amount stores for assetType — see bytesPerGB.
+func usageCounterAmount(assetType string, limit int) int {
+	if assetType == billing.AssetTypeStorageGB {
+		return limit * bytesPerGB
+	}
+	return limit
 }
 
 func planLimitValue(p billing.Plan, assetType string) *int {
@@ -274,9 +295,12 @@ func (r *Repository) SumUsageCounters(ctx context.Context, organizationID, asset
 }
 
 // IncrementUsage distributes delta across the organization's
-// usage_counters rows for assetType, oldest grant first, each up to its
-// own Amount. Locks the rows for the duration of the transaction so
-// concurrent increments don't double-book the same remaining capacity.
+// usage_counters rows for assetType — growing usage (delta > 0) fills
+// each grant's remaining room oldest-first, shrinking it (delta < 0, an
+// item deleted/removed) drains whichever grants actually have used > 0,
+// since a specific unit of usage was never tagged to the one grant that
+// absorbed it. Locks the rows for the duration of the transaction so a
+// concurrent call never double-books or double-frees the same capacity.
 func (r *Repository) IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -309,6 +333,31 @@ func (r *Repository) IncrementUsage(ctx context.Context, organizationID, assetTy
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
+	}
+
+	if delta < 0 {
+		remaining := -delta
+		for _, c := range counters {
+			if remaining <= 0 {
+				break
+			}
+			take := c.used
+			if take > remaining {
+				take = remaining
+			}
+			if take <= 0 {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `UPDATE usage_counters SET used = used - $2 WHERE id = $1::uuid`, c.id, take); err != nil {
+				return fmt.Errorf("decrementing usage counter: %w", err)
+			}
+			remaining -= take
+		}
+		// remaining > 0 here means more was asked freed than any grant
+		// shows used — a caller decrementing something it never
+		// incremented. Nothing left to safely free; not an error, since
+		// tracking stays best-effort (see projects.UsageTracker).
+		return tx.Commit(ctx)
 	}
 
 	remaining := delta

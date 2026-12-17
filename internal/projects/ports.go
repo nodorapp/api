@@ -16,6 +16,15 @@ type ProjectPermissionChecker interface {
 	CheckProjectPermission(ctx context.Context, userID, projectID, permissionKey string) (bool, error)
 }
 
+// UsageTracker records a project created or deleted against the owning
+// organization's billing usage counters (ADR-0010) — tracking only, for
+// now: a failure here never fails the create/delete it's attached to (no
+// enforcement is wired yet; see billing.Service.CheckEntitlement, still
+// uncalled by any module). Implemented by billing.Service.
+type UsageTracker interface {
+	IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error
+}
+
 // CeilingChecker reports whether candidateRoleID's permissions are a
 // subset of (or equal to) ceilingRoleID's (ADR-0030). Implemented by
 // rbac.Service.RoleWithinCeiling.
