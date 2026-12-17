@@ -89,7 +89,7 @@ type fakeObservations struct {
 	err     error
 }
 
-func (f *fakeObservations) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classification *int, latitude, longitude *float64) (string, error) {
+func (f *fakeObservations) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classificationID *string, latitude, longitude *float64, createdFrom string) (string, error) {
 	if f.err != nil {
 		return "", f.err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 
 	"github.com/nodorapp/api/internal/platform/idgen"
@@ -16,9 +17,9 @@ import (
 // concrete adapter.
 //
 // Permission mapping: the catalog (ADR-0025) has exactly two observation
-// permissions and one document permission, so every mutating action maps
-// onto one of those three — there's no separate "update" permission for
-// either entity:
+// permissions, one document permission, and one for an organization's
+// own classification list, so every mutating action maps onto one of
+// those — there's no separate "update" permission for either entity:
 //   - 'observation.create' gates creating an observation, editing one
 //     (comment/classification/location/status), and attaching or
 //     confirming its media — all of it is "contributing field content".
@@ -30,24 +31,43 @@ import (
 //     the catalog, so this phase doesn't expose either — a real gap if a
 //     later phase needs them, left for that phase to add (ADR-0025's own
 //     "fill in the catalog as the backend defines endpoints" pattern).
+//   - 'observation_classification.manage' gates an organization's own
+//     classification list; the platform-wide default list is gated by
+//     platform-admin status instead, the same split checklist_templates'
+//     master template management uses.
 type Service struct {
-	repo    Repository
-	members ProjectMembershipChecker
-	perms   ProjectPermissionChecker
-	storage Storage
+	repo          Repository
+	members       ProjectMembershipChecker
+	perms         ProjectPermissionChecker
+	storage       Storage
+	orgMembers    OrgMembershipChecker
+	orgPerms      OrgPermissionChecker
+	platformAdmin PlatformAdminChecker
+	planFeatures  PlanFeatureChecker
 }
 
-func NewService(repo Repository, members ProjectMembershipChecker, perms ProjectPermissionChecker, storage Storage) *Service {
-	return &Service{repo: repo, members: members, perms: perms, storage: storage}
+func NewService(repo Repository, members ProjectMembershipChecker, perms ProjectPermissionChecker, storage Storage, orgMembers OrgMembershipChecker, orgPerms OrgPermissionChecker, platformAdmin PlatformAdminChecker, planFeatures PlanFeatureChecker) *Service {
+	return &Service{
+		repo: repo, members: members, perms: perms, storage: storage,
+		orgMembers: orgMembers, orgPerms: orgPerms, platformAdmin: platformAdmin, planFeatures: planFeatures,
+	}
 }
 
-func (s *Service) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classification *int, latitude, longitude *float64) (Observation, error) {
+// CreateObservation creates an observation. createdFrom should be
+// "mobile" or "web" (an empty value defaults to "mobile", the schema's
+// own default) — see Observation.CreatedFrom's comment for why it's
+// tracked separately from each photo's own MediaAsset.UploadedFrom.
+func (s *Service) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classificationID *string, latitude, longitude *float64, createdFrom string) (Observation, error) {
 	if err := s.requirePermission(ctx, userID, projectID, "observation.create"); err != nil {
 		return Observation{}, err
 	}
+	if createdFrom == "" {
+		createdFrom = CreatedFromMobile
+	}
 	return s.repo.CreateObservation(ctx, Observation{
-		ProjectID: projectID, Kind: kind, Comment: comment, Classification: classification,
+		ProjectID: projectID, Kind: kind, Comment: comment, ClassificationID: classificationID,
 		Latitude: latitude, Longitude: longitude, Status: StatusOpen, CreatedBy: userID,
+		CreatedFrom: createdFrom,
 	})
 }
 
@@ -69,7 +89,11 @@ func (s *Service) ListObservations(ctx context.Context, userID, projectID string
 	return s.repo.ListObservationsByProject(ctx, projectID)
 }
 
-func (s *Service) UpdateObservation(ctx context.Context, userID, observationID, comment, status string, classification *int, latitude, longitude *float64) (Observation, error) {
+// UpdateObservation edits comment/classification/location/status.
+// CreatedFrom is deliberately not a parameter here: it's fixed at
+// creation (how the observation actually came to exist), not something
+// a later edit should be able to change.
+func (s *Service) UpdateObservation(ctx context.Context, userID, observationID, comment, status string, classificationID *string, latitude, longitude *float64) (Observation, error) {
 	existing, err := s.repo.FindObservationByID(ctx, observationID)
 	if err != nil {
 		return Observation{}, err
@@ -78,7 +102,7 @@ func (s *Service) UpdateObservation(ctx context.Context, userID, observationID, 
 		return Observation{}, err
 	}
 
-	existing.Comment, existing.Status, existing.Classification = comment, status, classification
+	existing.Comment, existing.Status, existing.ClassificationID = comment, status, classificationID
 	existing.Latitude, existing.Longitude = latitude, longitude
 	return s.repo.UpdateObservation(ctx, observationID, existing)
 }
@@ -307,6 +331,102 @@ func (s *Service) ConfirmMediaUpload(ctx context.Context, mediaAssetID, ownerTyp
 
 func (s *Service) ListMediaByOwner(ctx context.Context, ownerType, ownerID string) ([]MediaAsset, error) {
 	return s.repo.ListMediaAssetsByOwner(ctx, ownerType, ownerID)
+}
+
+// ListClassifications returns organizationID's own observation
+// classification list if it has defined one (a paid-plan feature,
+// ADR-0010's custom_observation_classifications), otherwise the
+// platform-wide default — an organization either fully replaces the
+// scale or uses the shared one, never a mix of both.
+func (s *Service) ListClassifications(ctx context.Context, userID, organizationID string) ([]ObservationClassification, error) {
+	isMember, err := s.orgMembers.IsOrgMember(ctx, userID, organizationID)
+	if err != nil {
+		return nil, fmt.Errorf("checking org membership: %w", err)
+	}
+	if !isMember {
+		return nil, ErrNotAnOrgMember
+	}
+
+	own, err := s.repo.ListClassificationsByOrg(ctx, organizationID)
+	if err != nil {
+		return nil, fmt.Errorf("listing organization classifications: %w", err)
+	}
+	if len(own) > 0 {
+		return own, nil
+	}
+	return s.repo.ListPlatformClassifications(ctx)
+}
+
+// CreateClassification adds one classification level. organizationID
+// nil means the platform-wide default list, gated by platform-admin
+// status; otherwise it's organizationID's own, gated by
+// 'observation_classification.manage' and the custom_observation_classifications
+// plan feature (Pro).
+func (s *Service) CreateClassification(ctx context.Context, userID string, organizationID *string, label string, sortOrder int) (ObservationClassification, error) {
+	if err := s.requireClassificationManage(ctx, userID, organizationID); err != nil {
+		return ObservationClassification{}, err
+	}
+	return s.repo.CreateClassification(ctx, ObservationClassification{
+		OrganizationID: organizationID, Label: label, SortOrder: sortOrder,
+	})
+}
+
+// DeleteClassification removes one classification level, gated the same
+// way creating one is, using the level's own organizationID (so you
+// can't tell from the request alone whether you're touching the
+// platform-wide list or an organization's own).
+func (s *Service) DeleteClassification(ctx context.Context, userID, classificationID string) error {
+	existing, err := s.repo.FindClassificationByID(ctx, classificationID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireClassificationManage(ctx, userID, existing.OrganizationID); err != nil {
+		return err
+	}
+	return s.repo.DeleteClassification(ctx, classificationID)
+}
+
+func (s *Service) requireClassificationManage(ctx context.Context, userID string, organizationID *string) error {
+	if organizationID == nil {
+		isAdmin, err := s.platformAdmin.IsPlatformAdmin(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("checking platform admin status: %w", err)
+		}
+		if !isAdmin {
+			return ErrPermissionDenied
+		}
+		return nil
+	}
+	allowed, err := s.orgPerms.CheckOrgPermission(ctx, userID, *organizationID, "observation_classification.manage")
+	if err != nil {
+		return fmt.Errorf("checking permission: %w", err)
+	}
+	if !allowed {
+		return ErrPermissionDenied
+	}
+	enabled, err := s.hasCustomClassificationsFeature(ctx, *organizationID)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return ErrCustomClassificationsNotAvailable
+	}
+	return nil
+}
+
+func (s *Service) hasCustomClassificationsFeature(ctx context.Context, organizationID string) (bool, error) {
+	value, found, err := s.planFeatures.HasFeature(ctx, organizationID, "custom_observation_classifications")
+	if err != nil {
+		return false, fmt.Errorf("checking plan feature: %w", err)
+	}
+	if !found {
+		return false, nil
+	}
+	var enabled bool
+	if err := json.Unmarshal(value, &enabled); err != nil {
+		return false, fmt.Errorf("decoding plan feature value: %w", err)
+	}
+	return enabled, nil
 }
 
 func (s *Service) requireMembership(ctx context.Context, userID, projectID string) error {

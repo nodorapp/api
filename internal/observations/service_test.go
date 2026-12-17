@@ -2,6 +2,7 @@ package observations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -10,17 +11,19 @@ import (
 // fakeRepository is an in-memory Repository used to test Service's
 // orchestration logic without a real Postgres instance (ADR-0016).
 type fakeRepository struct {
-	observations map[string]Observation
-	mediaAssets  map[string]MediaAsset
-	documents    map[string]Document
-	nextSeq      int
+	observations    map[string]Observation
+	mediaAssets     map[string]MediaAsset
+	documents       map[string]Document
+	classifications map[string]ObservationClassification
+	nextSeq         int
 }
 
 func newFakeRepository() *fakeRepository {
 	return &fakeRepository{
-		observations: map[string]Observation{},
-		mediaAssets:  map[string]MediaAsset{},
-		documents:    map[string]Document{},
+		observations:    map[string]Observation{},
+		mediaAssets:     map[string]MediaAsset{},
+		documents:       map[string]Document{},
+		classifications: map[string]ObservationClassification{},
 	}
 }
 
@@ -139,6 +142,53 @@ func (f *fakeRepository) ListDocumentsByProject(ctx context.Context, projectID s
 	return out, nil
 }
 
+func (f *fakeRepository) CreateClassification(ctx context.Context, c ObservationClassification) (ObservationClassification, error) {
+	c.ID = f.nextID("class")
+	f.classifications[c.ID] = c
+	return c, nil
+}
+
+func (f *fakeRepository) FindClassificationByID(ctx context.Context, classificationID string) (ObservationClassification, error) {
+	c, ok := f.classifications[classificationID]
+	if !ok {
+		return ObservationClassification{}, ErrClassificationNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeRepository) ListClassificationsByOrg(ctx context.Context, organizationID string) ([]ObservationClassification, error) {
+	var out []ObservationClassification
+	for _, c := range f.classifications {
+		if c.OrganizationID != nil && *c.OrganizationID == organizationID {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) ListPlatformClassifications(ctx context.Context) ([]ObservationClassification, error) {
+	var out []ObservationClassification
+	for _, c := range f.classifications {
+		if c.OrganizationID == nil {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepository) DeleteClassification(ctx context.Context, classificationID string) error {
+	if _, ok := f.classifications[classificationID]; !ok {
+		return ErrClassificationNotFound
+	}
+	for _, o := range f.observations {
+		if o.ClassificationID != nil && *o.ClassificationID == classificationID {
+			return ErrClassificationInUse
+		}
+	}
+	delete(f.classifications, classificationID)
+	return nil
+}
+
 // fakeMembers and fakePerms let tests grant/deny membership and specific
 // permissions per (userID, projectID[, permissionKey]).
 type fakeMembers struct {
@@ -167,15 +217,54 @@ func (fakeStorage) PresignDownload(ctx context.Context, key string) (string, err
 	return "https://spaces.example/" + key + "?download", nil
 }
 
+// fakeOrgMembers, fakeOrgPerms, fakePlatformAdmin, and fakePlanFeatures
+// let tests grant/deny the organization-scoped checks that gate
+// observation classification management.
+type fakeOrgMembers struct {
+	members map[string]bool // "userID|organizationID"
+}
+
+func (f fakeOrgMembers) IsOrgMember(ctx context.Context, userID, organizationID string) (bool, error) {
+	return f.members[userID+"|"+organizationID], nil
+}
+
+type fakeOrgPerms struct {
+	granted map[string]bool // "userID|organizationID|permissionKey"
+}
+
+func (f fakeOrgPerms) CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error) {
+	return f.granted[userID+"|"+organizationID+"|"+permissionKey], nil
+}
+
+type fakePlatformAdmin struct {
+	admins map[string]bool // userID
+}
+
+func (f fakePlatformAdmin) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
+	return f.admins[userID], nil
+}
+
+type fakePlanFeatures struct {
+	enabled map[string]bool // "organizationID|featureKey"
+}
+
+func (f fakePlanFeatures) HasFeature(ctx context.Context, organizationID, featureKey string) (json.RawMessage, bool, error) {
+	if !f.enabled[organizationID+"|"+featureKey] {
+		return nil, false, nil
+	}
+	return json.RawMessage("true"), true, nil
+}
+
 func newTestService(repo Repository, members map[string]bool, granted map[string]bool) *Service {
-	return NewService(repo, fakeMembers{members: members}, fakePerms{granted: granted}, fakeStorage{})
+	return NewService(repo, fakeMembers{members: members}, fakePerms{granted: granted}, fakeStorage{},
+		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{})
 }
 
 func TestService_CreateObservation_RequiresPermission(t *testing.T) {
 	repo := newFakeRepository()
 	svc := newTestService(repo, nil, nil)
 
-	_, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "leak", nil, nil, nil)
+	_, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "leak", nil, nil, nil, "")
 	if !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("expected ErrPermissionDenied, got %v", err)
 	}
@@ -186,11 +275,11 @@ func TestService_CreateObservation_AssignsSequenceNumbers(t *testing.T) {
 	granted := map[string]bool{"user-1|project-1|observation.create": true}
 	svc := newTestService(repo, nil, granted)
 
-	first, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "first", nil, nil, nil)
+	first, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "first", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("CreateObservation: %v", err)
 	}
-	second, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "second", nil, nil, nil)
+	second, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "second", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("CreateObservation: %v", err)
 	}
@@ -204,7 +293,7 @@ func TestService_HideObservation_RequiresDeletePermission(t *testing.T) {
 	granted := map[string]bool{"user-1|project-1|observation.create": true}
 	svc := newTestService(repo, nil, granted)
 
-	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil)
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("CreateObservation: %v", err)
 	}
@@ -228,7 +317,7 @@ func TestService_GetObservation_RequiresMembership(t *testing.T) {
 	granted := map[string]bool{"user-1|project-1|observation.create": true}
 	svc := newTestService(repo, map[string]bool{"user-1|project-1": true}, granted)
 
-	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil)
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("CreateObservation: %v", err)
 	}
@@ -246,7 +335,7 @@ func TestService_RequestAndConfirmObservationMediaUpload(t *testing.T) {
 	granted := map[string]bool{"user-1|project-1|observation.create": true}
 	svc := newTestService(repo, nil, granted)
 
-	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil)
+	o, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindPhotoReport, "crack", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("CreateObservation: %v", err)
 	}
@@ -338,5 +427,95 @@ func TestService_ListDocuments_RequiresMembership(t *testing.T) {
 	}
 	if len(list) != 1 {
 		t.Errorf("expected 1 document, got %d", len(list))
+	}
+}
+
+func TestService_ListClassifications_FallsBackToPlatformDefault(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{},
+		fakeOrgMembers{members: map[string]bool{"user-1|org-1": true}},
+		fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{})
+
+	platform, _ := repo.CreateClassification(context.Background(), ObservationClassification{Label: "Minor", SortOrder: 1})
+
+	list, err := svc.ListClassifications(context.Background(), "user-1", "org-1")
+	if err != nil {
+		t.Fatalf("ListClassifications: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != platform.ID {
+		t.Fatalf("expected the platform default list, got %+v", list)
+	}
+
+	orgID := "org-1"
+	ownLevel, _ := repo.CreateClassification(context.Background(), ObservationClassification{OrganizationID: &orgID, Label: "Custom", SortOrder: 1})
+
+	list, err = svc.ListClassifications(context.Background(), "user-1", "org-1")
+	if err != nil {
+		t.Fatalf("ListClassifications: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != ownLevel.ID {
+		t.Fatalf("expected the organization's own list once it has one, got %+v", list)
+	}
+}
+
+func TestService_ListClassifications_RequiresOrgMembership(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{})
+
+	if _, err := svc.ListClassifications(context.Background(), "stranger", "org-1"); !errors.Is(err, ErrNotAnOrgMember) {
+		t.Fatalf("expected ErrNotAnOrgMember, got %v", err)
+	}
+}
+
+func TestService_CreateClassification_PlatformRequiresPlatformAdmin(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{}, fakeOrgPerms{},
+		fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePlanFeatures{})
+
+	if _, err := svc.CreateClassification(context.Background(), "user-1", nil, "Severe", 6); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied for a non-platform-admin, got %v", err)
+	}
+	if _, err := svc.CreateClassification(context.Background(), "admin-1", nil, "Severe", 6); err != nil {
+		t.Fatalf("CreateClassification: %v", err)
+	}
+}
+
+func TestService_CreateClassification_OrgRequiresPlanFeature(t *testing.T) {
+	repo := newFakeRepository()
+	granted := map[string]bool{"user-1|org-1|observation_classification.manage": true}
+	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{},
+		fakeOrgPerms{granted: granted}, fakePlatformAdmin{},
+		fakePlanFeatures{enabled: map[string]bool{"org-1|custom_observation_classifications": true}})
+
+	orgID := "org-1"
+	if _, err := svc.CreateClassification(context.Background(), "user-1", &orgID, "Custom", 1); err != nil {
+		t.Fatalf("expected the Pro-plan org to create its own classification, got %v", err)
+	}
+
+	freeOrgID := "org-2"
+	freeGranted := map[string]bool{"user-1|org-2|observation_classification.manage": true}
+	svc = NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{},
+		fakeOrgPerms{granted: freeGranted}, fakePlatformAdmin{}, fakePlanFeatures{})
+	if _, err := svc.CreateClassification(context.Background(), "user-1", &freeOrgID, "Custom", 1); !errors.Is(err, ErrCustomClassificationsNotAvailable) {
+		t.Fatalf("expected ErrCustomClassificationsNotAvailable on a plan without the feature, got %v", err)
+	}
+}
+
+func TestService_DeleteClassification_RefusesWhileInUse(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakeMembers{members: map[string]bool{"user-1|project-1": true}},
+		fakePerms{granted: map[string]bool{"user-1|project-1|observation.create": true}}, fakeStorage{},
+		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{admins: map[string]bool{"admin-1": true}}, fakePlanFeatures{})
+
+	level, err := svc.CreateClassification(context.Background(), "admin-1", nil, "Minor", 1)
+	if err != nil {
+		t.Fatalf("CreateClassification: %v", err)
+	}
+	if _, err := svc.CreateObservation(context.Background(), "user-1", "project-1", KindFieldNote, "crack", &level.ID, nil, nil, ""); err != nil {
+		t.Fatalf("CreateObservation: %v", err)
+	}
+
+	if err := svc.DeleteClassification(context.Background(), "admin-1", level.ID); !errors.Is(err, ErrClassificationInUse) {
+		t.Fatalf("expected ErrClassificationInUse, got %v", err)
 	}
 }

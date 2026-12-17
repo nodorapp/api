@@ -123,10 +123,15 @@ func main() {
 	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService})
 
 	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
-	observationsService := observations.NewService(observationspg.NewRepository(pool), projectsService, rbacService, spacesClient)
 
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
 	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, stripeClient, stripeClient, cfg.APIBaseURL)
+
+	// Built after billingService: observation classification management
+	// gates an organization's own custom list on billingService.HasFeature
+	// (ADR-0010's custom_observation_classifications plan feature).
+	observationsService := observations.NewService(observationspg.NewRepository(pool), projectsService, rbacService, spacesClient,
+		orgsService, rbacService, rbacService, billingService)
 
 	// Built after orgsService/billingService: a brand-new user's first
 	// login provisions their starting organization and free subscription
@@ -258,8 +263,8 @@ type observationsSyncAdapter struct {
 	*observations.Service
 }
 
-func (a observationsSyncAdapter) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classification *int, latitude, longitude *float64) (string, error) {
-	o, err := a.Service.CreateObservation(ctx, userID, projectID, kind, comment, classification, latitude, longitude)
+func (a observationsSyncAdapter) CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classificationID *string, latitude, longitude *float64, createdFrom string) (string, error) {
+	o, err := a.Service.CreateObservation(ctx, userID, projectID, kind, comment, classificationID, latitude, longitude, createdFrom)
 	if err != nil {
 		return "", err
 	}

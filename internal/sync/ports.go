@@ -20,7 +20,7 @@ type ProjectCreator interface {
 }
 
 type ObservationCreator interface {
-	CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classification *int, latitude, longitude *float64) (id string, err error)
+	CreateObservation(ctx context.Context, userID, projectID, kind, comment string, classificationID *string, latitude, longitude *float64, createdFrom string) (id string, err error)
 }
 
 type DocumentCreator interface {

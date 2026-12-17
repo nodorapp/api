@@ -36,37 +36,47 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 	mux.Handle("GET /projects/{id}/documents", requireAuth(http.HandlerFunc(h.listDocuments)))
 	mux.Handle("GET /documents/{docId}", requireAuth(http.HandlerFunc(h.getDocument)))
 	mux.Handle("POST /documents/{docId}/confirm", requireAuth(http.HandlerFunc(h.confirmDocumentUpload)))
+
+	mux.Handle("GET /organizations/{orgId}/observation-classifications", requireAuth(http.HandlerFunc(h.listClassifications)))
+	mux.Handle("POST /observation-classifications", requireAuth(http.HandlerFunc(h.createClassification)))
+	mux.Handle("DELETE /observation-classifications/{classificationId}", requireAuth(http.HandlerFunc(h.deleteClassification)))
 }
 
 // --- observations ---
 
 type observationResponse struct {
-	ID             string   `json:"id"`
-	ProjectID      string   `json:"project_id"`
-	SequenceNumber int      `json:"sequence_number"`
-	Kind           string   `json:"kind"`
-	Comment        string   `json:"comment,omitempty"`
-	Classification *int     `json:"classification,omitempty"`
-	Latitude       *float64 `json:"latitude,omitempty"`
-	Longitude      *float64 `json:"longitude,omitempty"`
-	Status         string   `json:"status"`
-	IsHidden       bool     `json:"is_hidden"`
+	ID               string   `json:"id"`
+	ProjectID        string   `json:"project_id"`
+	SequenceNumber   int      `json:"sequence_number"`
+	Kind             string   `json:"kind"`
+	Comment          string   `json:"comment,omitempty"`
+	ClassificationID *string  `json:"classification_id,omitempty"`
+	Latitude         *float64 `json:"latitude,omitempty"`
+	Longitude        *float64 `json:"longitude,omitempty"`
+	Status           string   `json:"status"`
+	IsHidden         bool     `json:"is_hidden"`
+	CreatedFrom      string   `json:"created_from"`
 }
 
 func toObservationResponse(o observations.Observation) observationResponse {
 	return observationResponse{
 		ID: o.ID, ProjectID: o.ProjectID, SequenceNumber: o.SequenceNumber, Kind: o.Kind,
-		Comment: o.Comment, Classification: o.Classification,
+		Comment: o.Comment, ClassificationID: o.ClassificationID,
 		Latitude: o.Latitude, Longitude: o.Longitude, Status: o.Status, IsHidden: o.IsHidden,
+		CreatedFrom: o.CreatedFrom,
 	}
 }
 
 type observationRequest struct {
-	Kind           string   `json:"kind"`
-	Comment        string   `json:"comment"`
-	Classification *int     `json:"classification"`
-	Latitude       *float64 `json:"latitude"`
-	Longitude      *float64 `json:"longitude"`
+	Kind             string   `json:"kind"`
+	Comment          string   `json:"comment"`
+	ClassificationID *string  `json:"classification_id"`
+	Latitude         *float64 `json:"latitude"`
+	Longitude        *float64 `json:"longitude"`
+	// CreatedFrom is read only by createObservation, never updateObservation
+	// (see Service.UpdateObservation's comment on why) — should be "mobile"
+	// or "web"; an empty value defaults to "mobile".
+	CreatedFrom string `json:"created_from"`
 }
 
 func (h *Handlers) createObservation(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +91,7 @@ func (h *Handlers) createObservation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := h.service.CreateObservation(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"),
-		kind, req.Comment, req.Classification, req.Latitude, req.Longitude)
+		kind, req.Comment, req.ClassificationID, req.Latitude, req.Longitude, req.CreatedFrom)
 	if err != nil {
 		writeObservationError(w, err)
 		return
@@ -119,7 +129,7 @@ func (h *Handlers) updateObservation(w http.ResponseWriter, r *http.Request) {
 	}
 	status := observations.StatusOpen
 	updated, err := h.service.UpdateObservation(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("obsId"),
-		req.Comment, status, req.Classification, req.Latitude, req.Longitude)
+		req.Comment, status, req.ClassificationID, req.Latitude, req.Longitude)
 	if err != nil {
 		writeObservationError(w, err)
 		return
@@ -282,15 +292,75 @@ func (h *Handlers) confirmDocumentUpload(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, toDocumentResponse(d, ""))
 }
 
+// --- observation classifications ---
+
+type classificationResponse struct {
+	ID             string  `json:"id"`
+	OrganizationID *string `json:"organization_id,omitempty"`
+	Label          string  `json:"label"`
+	SortOrder      int     `json:"sort_order"`
+}
+
+func toClassificationResponse(c observations.ObservationClassification) classificationResponse {
+	return classificationResponse{ID: c.ID, OrganizationID: c.OrganizationID, Label: c.Label, SortOrder: c.SortOrder}
+}
+
+func (h *Handlers) listClassifications(w http.ResponseWriter, r *http.Request) {
+	list, err := h.service.ListClassifications(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("orgId"))
+	if err != nil {
+		writeObservationError(w, err)
+		return
+	}
+	out := make([]classificationResponse, 0, len(list))
+	for _, c := range list {
+		out = append(out, toClassificationResponse(c))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type createClassificationRequest struct {
+	OrganizationID *string `json:"organization_id"`
+	Label          string  `json:"label"`
+	SortOrder      int     `json:"sort_order"`
+}
+
+func (h *Handlers) createClassification(w http.ResponseWriter, r *http.Request) {
+	var req createClassificationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Label == "" {
+		http.Error(w, "label is required", http.StatusBadRequest)
+		return
+	}
+	created, err := h.service.CreateClassification(r.Context(), auth.UserIDFromContext(r.Context()), req.OrganizationID, req.Label, req.SortOrder)
+	if err != nil {
+		writeObservationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toClassificationResponse(created))
+}
+
+func (h *Handlers) deleteClassification(w http.ResponseWriter, r *http.Request) {
+	if err := h.service.DeleteClassification(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("classificationId")); err != nil {
+		writeObservationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func writeObservationError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, observations.ErrObservationNotFound),
 		errors.Is(err, observations.ErrDocumentNotFound),
-		errors.Is(err, observations.ErrMediaAssetNotFound):
+		errors.Is(err, observations.ErrMediaAssetNotFound),
+		errors.Is(err, observations.ErrClassificationNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, observations.ErrNotAMember),
+		errors.Is(err, observations.ErrNotAnOrgMember),
 		errors.Is(err, observations.ErrPermissionDenied):
 		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.Is(err, observations.ErrCustomClassificationsNotAvailable):
+		http.Error(w, err.Error(), http.StatusPaymentRequired)
+	case errors.Is(err, observations.ErrClassificationInUse):
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, observations.ErrInvalidOwnerType),
 		errors.Is(err, observations.ErrMediaNotPending):
 		http.Error(w, err.Error(), http.StatusBadRequest)

@@ -1,6 +1,9 @@
 package observations
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // ProjectMembershipChecker is the read gate: any active project member,
 // regardless of role, can list/view observations, documents, and media.
@@ -22,6 +25,35 @@ type Storage interface {
 	PresignDownload(ctx context.Context, key string) (string, error)
 }
 
+// OrgMembershipChecker is the read gate for listing an organization's
+// visible observation classifications. Implemented by
+// organizations.Service.
+type OrgMembershipChecker interface {
+	IsOrgMember(ctx context.Context, userID, organizationID string) (bool, error)
+}
+
+// OrgPermissionChecker gates managing an organization's own observation
+// classifications ('observation_classification.manage'). Implemented by
+// rbac.Service.
+type OrgPermissionChecker interface {
+	CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error)
+}
+
+// PlatformAdminChecker gates the platform-wide default classification
+// list (organization_id IS NULL): it belongs to the platform, not any
+// one organization, so there's no organization to check a permission
+// against. Implemented by rbac.Service.
+type PlatformAdminChecker interface {
+	IsPlatformAdmin(ctx context.Context, userID string) (bool, error)
+}
+
+// PlanFeatureChecker gates custom observation classifications on
+// ADR-0010's generic plan_features mechanism. Implemented by
+// billing.Service.
+type PlanFeatureChecker interface {
+	HasFeature(ctx context.Context, organizationID, featureKey string) (value json.RawMessage, found bool, err error)
+}
+
 // Repository persists observations, documents, and media assets.
 // Implemented by internal/observations/postgres.
 type Repository interface {
@@ -39,4 +71,12 @@ type Repository interface {
 	CreateDocumentWithMedia(ctx context.Context, d Document, m MediaAsset) (Document, error)
 	FindDocumentByID(ctx context.Context, documentID string) (Document, error)
 	ListDocumentsByProject(ctx context.Context, projectID string) ([]Document, error)
+
+	CreateClassification(ctx context.Context, c ObservationClassification) (ObservationClassification, error)
+	FindClassificationByID(ctx context.Context, classificationID string) (ObservationClassification, error)
+	// ListClassificationsByOrg returns organizationID's own classification
+	// list, empty if it hasn't defined one.
+	ListClassificationsByOrg(ctx context.Context, organizationID string) ([]ObservationClassification, error)
+	ListPlatformClassifications(ctx context.Context) ([]ObservationClassification, error)
+	DeleteClassification(ctx context.Context, classificationID string) error
 }

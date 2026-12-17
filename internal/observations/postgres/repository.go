@@ -33,15 +33,15 @@ const maxSequenceRetries = 5
 
 const observationColumns = `
 	id::text, project_id::text, sequence_number, kind, coalesce(comment, ''),
-	classification, latitude, longitude, status, is_hidden, created_by::text,
-	created_at, updated_at
+	classification_id::text, latitude, longitude, status, is_hidden, created_from,
+	created_by::text, created_at, updated_at
 `
 
 func scanObservation(row pgx.Row) (observations.Observation, error) {
 	var o observations.Observation
 	err := row.Scan(&o.ID, &o.ProjectID, &o.SequenceNumber, &o.Kind, &o.Comment,
-		&o.Classification, &o.Latitude, &o.Longitude, &o.Status, &o.IsHidden, &o.CreatedBy,
-		&o.CreatedAt, &o.UpdatedAt)
+		&o.ClassificationID, &o.Latitude, &o.Longitude, &o.Status, &o.IsHidden, &o.CreatedFrom,
+		&o.CreatedBy, &o.CreatedAt, &o.UpdatedAt)
 	return o, err
 }
 
@@ -51,15 +51,15 @@ func scanObservation(row pgx.Row) (observations.Observation, error) {
 // concurrent inserts for the same project can race to the same number.
 func (r *Repository) CreateObservation(ctx context.Context, o observations.Observation) (observations.Observation, error) {
 	const query = `
-		INSERT INTO observations (project_id, sequence_number, kind, comment, classification, latitude, longitude, status, created_by)
+		INSERT INTO observations (project_id, sequence_number, kind, comment, classification_id, latitude, longitude, status, created_from, created_by)
 		VALUES ($1, (SELECT coalesce(max(sequence_number), 0) + 1 FROM observations WHERE project_id = $1),
-			$2, $3, $4, $5, $6, $7, $8)
+			$2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING ` + observationColumns
 
 	var lastErr error
 	for attempt := 0; attempt < maxSequenceRetries; attempt++ {
-		row := r.pool.QueryRow(ctx, query, o.ProjectID, o.Kind, o.Comment, o.Classification,
-			o.Latitude, o.Longitude, o.Status, o.CreatedBy)
+		row := r.pool.QueryRow(ctx, query, o.ProjectID, o.Kind, o.Comment, o.ClassificationID,
+			o.Latitude, o.Longitude, o.Status, o.CreatedFrom, o.CreatedBy)
 		created, err := scanObservation(row)
 		if err == nil {
 			return created, nil
@@ -104,11 +104,11 @@ func (r *Repository) ListObservationsByProject(ctx context.Context, projectID st
 
 func (r *Repository) UpdateObservation(ctx context.Context, observationID string, o observations.Observation) (observations.Observation, error) {
 	row := r.pool.QueryRow(ctx, `
-		UPDATE observations SET comment = $2, classification = $3, latitude = $4, longitude = $5,
+		UPDATE observations SET comment = $2, classification_id = $3, latitude = $4, longitude = $5,
 			status = $6, updated_at = now()
 		WHERE id = $1
 		RETURNING `+observationColumns,
-		observationID, o.Comment, o.Classification, o.Latitude, o.Longitude, o.Status)
+		observationID, o.Comment, o.ClassificationID, o.Latitude, o.Longitude, o.Status)
 	updated, err := scanObservation(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return observations.Observation{}, observations.ErrObservationNotFound
@@ -283,4 +283,82 @@ func (r *Repository) ListDocumentsByProject(ctx context.Context, projectID strin
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+const classificationColumns = `id::text, organization_id::text, label, sort_order, created_at`
+
+func scanClassification(row pgx.Row) (observations.ObservationClassification, error) {
+	var c observations.ObservationClassification
+	err := row.Scan(&c.ID, &c.OrganizationID, &c.Label, &c.SortOrder, &c.CreatedAt)
+	return c, err
+}
+
+func (r *Repository) CreateClassification(ctx context.Context, c observations.ObservationClassification) (observations.ObservationClassification, error) {
+	row := r.pool.QueryRow(ctx, `
+		INSERT INTO observation_classifications (organization_id, label, sort_order)
+		VALUES ($1, $2, $3)
+		RETURNING `+classificationColumns,
+		c.OrganizationID, c.Label, c.SortOrder)
+	created, err := scanClassification(row)
+	if err != nil {
+		return observations.ObservationClassification{}, fmt.Errorf("creating observation classification: %w", err)
+	}
+	return created, nil
+}
+
+func (r *Repository) FindClassificationByID(ctx context.Context, classificationID string) (observations.ObservationClassification, error) {
+	row := r.pool.QueryRow(ctx, `SELECT `+classificationColumns+` FROM observation_classifications WHERE id = $1`, classificationID)
+	c, err := scanClassification(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return observations.ObservationClassification{}, observations.ErrClassificationNotFound
+	}
+	if err != nil {
+		return observations.ObservationClassification{}, fmt.Errorf("finding observation classification: %w", err)
+	}
+	return c, nil
+}
+
+func (r *Repository) ListClassificationsByOrg(ctx context.Context, organizationID string) ([]observations.ObservationClassification, error) {
+	return r.listClassifications(ctx, `WHERE organization_id = $1 ORDER BY sort_order`, organizationID)
+}
+
+func (r *Repository) ListPlatformClassifications(ctx context.Context) ([]observations.ObservationClassification, error) {
+	return r.listClassifications(ctx, `WHERE organization_id IS NULL ORDER BY sort_order`)
+}
+
+func (r *Repository) listClassifications(ctx context.Context, where string, args ...any) ([]observations.ObservationClassification, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+classificationColumns+` FROM observation_classifications `+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing observation classifications: %w", err)
+	}
+	defer rows.Close()
+
+	var list []observations.ObservationClassification
+	for rows.Next() {
+		c, err := scanClassification(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning observation classification: %w", err)
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+func (r *Repository) DeleteClassification(ctx context.Context, classificationID string) error {
+	var inUse bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM observations WHERE classification_id = $1)`, classificationID).Scan(&inUse); err != nil {
+		return fmt.Errorf("checking classification usage: %w", err)
+	}
+	if inUse {
+		return observations.ErrClassificationInUse
+	}
+
+	tag, err := r.pool.Exec(ctx, `DELETE FROM observation_classifications WHERE id = $1`, classificationID)
+	if err != nil {
+		return fmt.Errorf("deleting observation classification: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return observations.ErrClassificationNotFound
+	}
+	return nil
 }

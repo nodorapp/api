@@ -14,21 +14,47 @@ const (
 	StatusClosed = "closed"
 )
 
+// Observation source, matching the observations.created_from CHECK
+// constraint — which client created the observation itself, mirroring
+// MediaAsset.UploadedFrom. A mobile observation is expected to carry
+// real latitude/longitude; a web one generally won't, having no GPS to
+// read — together with CreatedFrom, that's the evidence an org/project
+// admin has that field work actually happened on site.
+const (
+	CreatedFromMobile = "mobile"
+	CreatedFromWeb    = "web"
+)
+
 // Observation is a field note or photo report on a project.
 type Observation struct {
+	ID               string
+	ProjectID        string
+	SequenceNumber   int
+	Kind             string
+	Comment          string
+	ClassificationID *string
+	Latitude         *float64
+	Longitude        *float64
+	Status           string
+	IsHidden         bool
+	CreatedFrom      string
+	CreatedBy        string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// ObservationClassification is one level on an observation severity
+// scale (e.g. Minor, Major, Critical). OrganizationID nil means the
+// platform-wide default list every organization sees until, on a paid
+// plan, it defines its own (ADR-0010's plan_features gates that at the
+// service layer) — the same organization_id-nullable convention
+// checklist_templates' master/is_master split already uses.
+type ObservationClassification struct {
 	ID             string
-	ProjectID      string
-	SequenceNumber int
-	Kind           string
-	Comment        string
-	Classification *int
-	Latitude       *float64
-	Longitude      *float64
-	Status         string
-	IsHidden       bool
-	CreatedBy      string
+	OrganizationID *string
+	Label          string
+	SortOrder      int
 	CreatedAt      time.Time
-	UpdatedAt      time.Time
 }
 
 // Document categories, matching the documents.category CHECK constraint.

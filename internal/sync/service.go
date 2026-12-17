@@ -155,17 +155,20 @@ func (s *Service) dispatch(ctx context.Context, userID string, m Mutation, idMap
 
 	case EntityTypeObservation:
 		var o struct {
-			ProjectID      string   `json:"project_id"`
-			Kind           string   `json:"kind"`
-			Comment        string   `json:"comment"`
-			Classification *int     `json:"classification"`
-			Latitude       *float64 `json:"latitude"`
-			Longitude      *float64 `json:"longitude"`
+			ProjectID        string   `json:"project_id"`
+			Kind             string   `json:"kind"`
+			Comment          string   `json:"comment"`
+			ClassificationID *string  `json:"classification_id"`
+			Latitude         *float64 `json:"latitude"`
+			Longitude        *float64 `json:"longitude"`
 		}
 		if err := json.Unmarshal(m.Payload, &o); err != nil {
 			return "", "", nil, ErrInvalidPayload
 		}
-		id, err := s.observations.CreateObservation(ctx, userID, resolveID(idMap, o.ProjectID), o.Kind, o.Comment, o.Classification, o.Latitude, o.Longitude)
+		// Sync is mobile's own offline-first push channel (ADR-0031) — an
+		// observation arriving through it was, by definition, created on
+		// mobile, regardless of what the payload itself says.
+		id, err := s.observations.CreateObservation(ctx, userID, resolveID(idMap, o.ProjectID), o.Kind, o.Comment, o.ClassificationID, o.Latitude, o.Longitude, "mobile")
 		return id, "", nil, err
 
 	case EntityTypeDocument:
