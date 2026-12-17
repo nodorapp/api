@@ -48,15 +48,40 @@ func (f *fakeRepository) FindProjectByID(ctx context.Context, projectID string) 
 	return p, nil
 }
 
-func (f *fakeRepository) UpdateProject(ctx context.Context, projectID string, p Project) (Project, error) {
+// UpdateProject mirrors the real Postgres adapter's column-by-column
+// semantics: name and is_finished always come from p, and every other
+// field is taken from p only when fields marks it true — otherwise
+// existing's value survives untouched.
+func (f *fakeRepository) UpdateProject(ctx context.Context, projectID string, p Project, fields ProjectFields) (Project, error) {
 	existing, ok := f.projects[projectID]
 	if !ok {
 		return Project{}, ErrProjectNotFound
 	}
-	p.ID = existing.ID
-	p.OrganizationID = existing.OrganizationID
-	f.projects[projectID] = p
-	return p, nil
+	existing.Name = p.Name
+	existing.IsFinished = p.IsFinished
+	if fields.Address {
+		existing.Address = p.Address
+	}
+	if fields.Latitude {
+		existing.Latitude = p.Latitude
+	}
+	if fields.Longitude {
+		existing.Longitude = p.Longitude
+	}
+	if fields.InvestmentAmount {
+		existing.InvestmentAmount = p.InvestmentAmount
+	}
+	if fields.SurfaceArea {
+		existing.SurfaceArea = p.SurfaceArea
+	}
+	if fields.StartedAt {
+		existing.StartedAt = p.StartedAt
+	}
+	if fields.FinishedAt {
+		existing.FinishedAt = p.FinishedAt
+	}
+	f.projects[projectID] = existing
+	return existing, nil
 }
 
 func (f *fakeRepository) ConfirmLocation(ctx context.Context, projectID string, latitude, longitude float64, recordedBy string) (Project, error) {
@@ -278,6 +303,52 @@ func TestService_CreateProject_CreatorBecomesManager(t *testing.T) {
 	}
 	if m.RoleName != "manager" {
 		t.Errorf("creator role = %s, want manager", m.RoleName)
+	}
+}
+
+// TestService_UpdateProject_OnlyWritesFieldsMarked guards the fix for a
+// real bug: PATCH /projects/{id} used to always overwrite every optional
+// column, so a client that only meant to rename a project silently wiped
+// its address, dates, and numbers back to empty. A caller must now name
+// which fields it's actually sending (ProjectFields) for them to change
+// at all — everything else survives.
+func TestService_UpdateProject_OnlyWritesFieldsMarked(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+	investment := 1000.0
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{
+		Name: "Tower", Address: []byte(`{"city":"Madrid"}`), InvestmentAmount: &investment,
+	})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.update": true,
+	}}
+
+	// Rename only: fields all false means address/investment_amount
+	// aren't in this request, so they must come back untouched.
+	updated, err := svc.UpdateProject(context.Background(), "creator", p.ID, Project{Name: "Tower II"}, ProjectFields{})
+	if err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	if updated.Name != "Tower II" {
+		t.Errorf("Name = %q, want Tower II", updated.Name)
+	}
+	if string(updated.Address) != `{"city":"Madrid"}` {
+		t.Errorf("Address = %q, want it left untouched", updated.Address)
+	}
+	if updated.InvestmentAmount == nil || *updated.InvestmentAmount != 1000.0 {
+		t.Errorf("InvestmentAmount = %v, want it left untouched at 1000", updated.InvestmentAmount)
+	}
+
+	// Now actually clear the address by naming it in fields with a nil value.
+	cleared, err := svc.UpdateProject(context.Background(), "creator", p.ID, Project{Name: "Tower II"}, ProjectFields{Address: true})
+	if err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	if len(cleared.Address) != 0 {
+		t.Errorf("Address = %q, want cleared", cleared.Address)
+	}
+	if cleared.InvestmentAmount == nil || *cleared.InvestmentAmount != 1000.0 {
+		t.Errorf("InvestmentAmount = %v, want still untouched at 1000", cleared.InvestmentAmount)
 	}
 }
 

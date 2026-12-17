@@ -6,12 +6,15 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/nodorapp/api/internal/platform/auth"
 	"github.com/nodorapp/api/internal/projects"
 )
+
+const dateLayout = "2006-01-02"
 
 type Handlers struct {
 	service *projects.Service
@@ -44,37 +47,83 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 
 // --- projects ---
 
+// addressFields is the on-the-wire shape of a project's address. The
+// domain layer keeps Address as an opaque []byte (ADR-0016: nothing below
+// this HTTP adapter defines or depends on the shape, and mobile's sync
+// push for projects round-trips the same bytes verbatim) — this struct is
+// what that []byte actually contains, defined here because this is the
+// one place that needs to.
+type addressFields struct {
+	Street     string `json:"street,omitempty"`
+	City       string `json:"city,omitempty"`
+	State      string `json:"state,omitempty"`
+	PostalCode string `json:"postal_code,omitempty"`
+	Country    string `json:"country,omitempty"`
+}
+
+// decodeAddress returns nil when raw is empty or holds no actual address
+// (the "{}" a project starts with, or invalid JSON some other writer left
+// behind) — callers use nil to mean "no address set".
+func decodeAddress(raw []byte) *addressFields {
+	if len(raw) == 0 {
+		return nil
+	}
+	var addr addressFields
+	if err := json.Unmarshal(raw, &addr); err != nil {
+		return nil
+	}
+	if addr == (addressFields{}) {
+		return nil
+	}
+	return &addr
+}
+
 type projectResponse struct {
-	ID                 string     `json:"id"`
-	OrganizationID     string     `json:"organization_id"`
-	Name               string     `json:"name"`
-	Latitude           *float64   `json:"latitude,omitempty"`
-	Longitude          *float64   `json:"longitude,omitempty"`
-	InvestmentAmount   *float64   `json:"investment_amount,omitempty"`
-	SurfaceArea        *float64   `json:"surface_area,omitempty"`
-	LocationRecordedAt *time.Time `json:"location_recorded_at,omitempty"`
-	LocationRecordedBy *string    `json:"location_recorded_by,omitempty"`
-	IsFinished         bool       `json:"is_finished"`
+	ID                 string         `json:"id"`
+	OrganizationID     string         `json:"organization_id"`
+	Name               string         `json:"name"`
+	Address            *addressFields `json:"address,omitempty"`
+	Latitude           *float64       `json:"latitude,omitempty"`
+	Longitude          *float64       `json:"longitude,omitempty"`
+	InvestmentAmount   *float64       `json:"investment_amount,omitempty"`
+	SurfaceArea        *float64       `json:"surface_area,omitempty"`
+	StartedAt          *string        `json:"started_at,omitempty"`
+	FinishedAt         *string        `json:"finished_at,omitempty"`
+	LocationRecordedAt *time.Time     `json:"location_recorded_at,omitempty"`
+	LocationRecordedBy *string        `json:"location_recorded_by,omitempty"`
+	IsFinished         bool           `json:"is_finished"`
 }
 
 func toProjectResponse(p projects.Project) projectResponse {
-	return projectResponse{
+	resp := projectResponse{
 		ID: p.ID, OrganizationID: p.OrganizationID, Name: p.Name,
+		Address:  decodeAddress(p.Address),
 		Latitude: p.Latitude, Longitude: p.Longitude,
 		InvestmentAmount: p.InvestmentAmount, SurfaceArea: p.SurfaceArea,
 		LocationRecordedAt: p.LocationRecordedAt, LocationRecordedBy: p.LocationRecordedBy,
 		IsFinished: p.IsFinished,
 	}
+	if p.StartedAt != nil {
+		s := p.StartedAt.Format(dateLayout)
+		resp.StartedAt = &s
+	}
+	if p.FinishedAt != nil {
+		s := p.FinishedAt.Format(dateLayout)
+		resp.FinishedAt = &s
+	}
+	return resp
 }
 
 type projectRequest struct {
-	Name             string   `json:"name"`
-	Address          any      `json:"address"`
-	Latitude         *float64 `json:"latitude"`
-	Longitude        *float64 `json:"longitude"`
-	InvestmentAmount *float64 `json:"investment_amount"`
-	SurfaceArea      *float64 `json:"surface_area"`
-	IsFinished       bool     `json:"is_finished"`
+	Name             string         `json:"name"`
+	Address          *addressFields `json:"address"`
+	Latitude         *float64       `json:"latitude"`
+	Longitude        *float64       `json:"longitude"`
+	InvestmentAmount *float64       `json:"investment_amount"`
+	SurfaceArea      *float64       `json:"surface_area"`
+	StartedAt        *string        `json:"started_at"`
+	FinishedAt       *string        `json:"finished_at"`
+	IsFinished       bool           `json:"is_finished"`
 }
 
 func (req projectRequest) toProject() (projects.Project, error) {
@@ -86,12 +135,70 @@ func (req projectRequest) toProject() (projects.Project, error) {
 		}
 		addressJSON = encoded
 	}
+	startedAt, err := parseOptionalDate(req.StartedAt)
+	if err != nil {
+		return projects.Project{}, err
+	}
+	finishedAt, err := parseOptionalDate(req.FinishedAt)
+	if err != nil {
+		return projects.Project{}, err
+	}
 	return projects.Project{
 		Name: req.Name, Address: addressJSON,
 		Latitude: req.Latitude, Longitude: req.Longitude,
 		InvestmentAmount: req.InvestmentAmount, SurfaceArea: req.SurfaceArea,
+		StartedAt: startedAt, FinishedAt: finishedAt,
 		IsFinished: req.IsFinished,
 	}, nil
+}
+
+func parseOptionalDate(s *string) (*time.Time, error) {
+	if s == nil || *s == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(dateLayout, *s)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// optionalProjectFields are the JSON keys of projectRequest's fields
+// that UpdateProject only writes when present — see projects.ProjectFields.
+var optionalProjectFields = []string{
+	"address", "latitude", "longitude", "investment_amount", "surface_area", "started_at", "finished_at",
+}
+
+// decodeProjectPatch decodes body into both a typed projectRequest and the
+// set of optional fields it actually named, so updateProject can tell
+// "this key was omitted, leave the column alone" apart from "this key was
+// sent as null, clear it" — a plain struct decode can't: both leave a
+// pointer field nil.
+func decodeProjectPatch(body io.Reader) (projectRequest, projects.ProjectFields, error) {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return projectRequest{}, projects.ProjectFields{}, err
+	}
+	var req projectRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return projectRequest{}, projects.ProjectFields{}, err
+	}
+	var asMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &asMap); err != nil {
+		return projectRequest{}, projects.ProjectFields{}, err
+	}
+	present := make(map[string]bool, len(optionalProjectFields))
+	for _, name := range optionalProjectFields {
+		if _, ok := asMap[name]; ok {
+			present[name] = true
+		}
+	}
+	fields := projects.ProjectFields{
+		Address: present["address"], Latitude: present["latitude"], Longitude: present["longitude"],
+		InvestmentAmount: present["investment_amount"], SurfaceArea: present["surface_area"],
+		StartedAt: present["started_at"], FinishedAt: present["finished_at"],
+	}
+	return req, fields, nil
 }
 
 func (h *Handlers) createProject(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +209,7 @@ func (h *Handlers) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := req.toProject()
 	if err != nil {
-		http.Error(w, "invalid address", http.StatusBadRequest)
+		http.Error(w, "invalid address or date", http.StatusBadRequest)
 		return
 	}
 
@@ -137,18 +244,18 @@ func (h *Handlers) getProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) updateProject(w http.ResponseWriter, r *http.Request) {
-	var req projectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+	req, fields, err := decodeProjectPatch(r.Body)
+	if err != nil || req.Name == "" {
 		http.Error(w, "name is required", http.StatusBadRequest)
 		return
 	}
 	p, err := req.toProject()
 	if err != nil {
-		http.Error(w, "invalid address", http.StatusBadRequest)
+		http.Error(w, "invalid address or date", http.StatusBadRequest)
 		return
 	}
 
-	updated, err := h.service.UpdateProject(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"), p)
+	updated, err := h.service.UpdateProject(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"), p, fields)
 	if err != nil {
 		writeProjectError(w, err)
 		return

@@ -71,11 +71,11 @@ func (s *Service) ListProjects(ctx context.Context, organizationID string) ([]Pr
 	return s.repo.ListProjectsByOrganization(ctx, organizationID)
 }
 
-func (s *Service) UpdateProject(ctx context.Context, userID, projectID string, p Project) (Project, error) {
+func (s *Service) UpdateProject(ctx context.Context, userID, projectID string, p Project, fields ProjectFields) (Project, error) {
 	if err := s.requireProjectPermission(ctx, userID, projectID, "project.update"); err != nil {
 		return Project{}, err
 	}
-	return s.repo.UpdateProject(ctx, projectID, p)
+	return s.repo.UpdateProject(ctx, projectID, p, fields)
 }
 
 func (s *Service) DeleteProject(ctx context.Context, userID, projectID string) error {

@@ -1,0 +1,141 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nodorapp/api/internal/projects"
+)
+
+// newTestPool connects to TEST_DATABASE_URL (a real Postgres instance with
+// the schema migration already applied). UpdateProject's SET clause is
+// built dynamically per-call (see repository.go) — the highest-risk part
+// of this module, worth testing against the real schema rather than a
+// fake, the same reasoning sessions/postgres's own integration test uses.
+func newTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set, skipping Postgres integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatalf("connecting to test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	for _, table := range []string{"project_memberships", "projects", "organizations", "users"} {
+		if _, err := pool.Exec(ctx, "DELETE FROM "+table); err != nil {
+			t.Fatalf("cleaning table %s: %v", table, err)
+		}
+	}
+
+	return pool
+}
+
+func seedOrgAndUser(t *testing.T, pool *pgxpool.Pool) (orgID, userID string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO organizations (name) VALUES ('Test Org') RETURNING id::text`,
+	).Scan(&orgID); err != nil {
+		t.Fatalf("seeding organization: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO users (firebase_uid, email, display_name) VALUES ($1, $2, 'Test User') RETURNING id::text`,
+		"fb-"+orgID, orgID+"@example.com",
+	).Scan(&userID); err != nil {
+		t.Fatalf("seeding user: %v", err)
+	}
+	return orgID, userID
+}
+
+func TestRepository_UpdateProject_OnlyWritesFieldsMarked(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, userID := seedOrgAndUser(t, pool)
+
+	investment := 5000.0
+	started := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+	created, err := repo.CreateProject(ctx, projects.Project{
+		OrganizationID: orgID, Name: "Tower", Address: []byte(`{"city":"Madrid"}`),
+		InvestmentAmount: &investment, StartedAt: &started, CreatedBy: userID,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Rename only: address/investment_amount/started_at aren't named in
+	// fields, so this must be the exact bug fix in question -- they have
+	// to survive the update untouched, not get reset to {}/NULL.
+	updated, err := repo.UpdateProject(ctx, created.ID, projects.Project{Name: "Tower II"}, projects.ProjectFields{})
+	if err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	if updated.Name != "Tower II" {
+		t.Errorf("Name = %q, want Tower II", updated.Name)
+	}
+	assertSameAddress(t, updated.Address, []byte(`{"city":"Madrid"}`))
+	if updated.InvestmentAmount == nil || *updated.InvestmentAmount != 5000.0 {
+		t.Errorf("InvestmentAmount = %v, want untouched at 5000", updated.InvestmentAmount)
+	}
+	if updated.StartedAt == nil || !updated.StartedAt.Equal(started) {
+		t.Errorf("StartedAt = %v, want untouched at %v", updated.StartedAt, started)
+	}
+
+	// Now clear just the address by naming it in fields -- investment_amount
+	// and started_at, still unnamed, must still be untouched.
+	cleared, err := repo.UpdateProject(ctx, created.ID, projects.Project{Name: "Tower II"}, projects.ProjectFields{Address: true})
+	if err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	assertSameAddress(t, cleared.Address, []byte(`{}`))
+	if cleared.InvestmentAmount == nil || *cleared.InvestmentAmount != 5000.0 {
+		t.Errorf("InvestmentAmount = %v, want still untouched at 5000", cleared.InvestmentAmount)
+	}
+	if cleared.StartedAt == nil || !cleared.StartedAt.Equal(started) {
+		t.Errorf("StartedAt = %v, want still untouched at %v", cleared.StartedAt, started)
+	}
+
+	// Finally clear started_at explicitly by naming it with a nil value.
+	dateCleared, err := repo.UpdateProject(ctx, created.ID, projects.Project{Name: "Tower II"}, projects.ProjectFields{StartedAt: true})
+	if err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	if dateCleared.StartedAt != nil {
+		t.Errorf("StartedAt = %v, want cleared", dateCleared.StartedAt)
+	}
+	if dateCleared.InvestmentAmount == nil || *dateCleared.InvestmentAmount != 5000.0 {
+		t.Errorf("InvestmentAmount = %v, want still untouched at 5000", dateCleared.InvestmentAmount)
+	}
+}
+
+// assertSameAddress compares decoded JSON rather than raw bytes: Postgres
+// reformats jsonb (e.g. a space after each colon), so a literal byte
+// comparison against what was inserted would fail even when the content
+// is identical.
+func assertSameAddress(t *testing.T, got, want []byte) {
+	t.Helper()
+	var gotVal, wantVal any
+	if err := json.Unmarshal(got, &gotVal); err != nil {
+		t.Fatalf("decoding got address %q: %v", got, err)
+	}
+	if err := json.Unmarshal(want, &wantVal); err != nil {
+		t.Fatalf("decoding want address %q: %v", want, err)
+	}
+	gotJSON, _ := json.Marshal(gotVal)
+	wantJSON, _ := json.Marshal(wantVal)
+	if string(gotJSON) != string(wantJSON) {
+		t.Errorf("Address = %s, want %s", gotJSON, wantJSON)
+	}
+}

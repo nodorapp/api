@@ -49,7 +49,9 @@ type RoleCatalog interface {
 type Repository interface {
 	CreateProject(ctx context.Context, p Project) (Project, error)
 	FindProjectByID(ctx context.Context, projectID string) (Project, error)
-	UpdateProject(ctx context.Context, projectID string, p Project) (Project, error)
+	// UpdateProject writes p over projectID's existing row, touching only
+	// the columns fields marks true — see ProjectFields.
+	UpdateProject(ctx context.Context, projectID string, p Project, fields ProjectFields) (Project, error)
 	SoftDeleteProject(ctx context.Context, projectID string) error
 	ListProjectsByOrganization(ctx context.Context, organizationID string) ([]Project, error)
 

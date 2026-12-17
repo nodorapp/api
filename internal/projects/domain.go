@@ -30,6 +30,23 @@ type Project struct {
 	UpdatedAt          time.Time
 }
 
+// ProjectFields marks which of a Project's optional fields a
+// Service.UpdateProject call should actually write. A field left false
+// keeps its current database value untouched — so updating just the name,
+// say, can never silently wipe an address, investment amount, or date set
+// by another client (PATCH /projects/{id} replaces by column, not by
+// whole record). Name and IsFinished have no "leave unchanged" state on
+// this endpoint: they're always written.
+type ProjectFields struct {
+	Address          bool
+	Latitude         bool
+	Longitude        bool
+	InvestmentAmount bool
+	SurfaceArea      bool
+	StartedAt        bool
+	FinishedAt       bool
+}
+
 type ProgressSnapshot struct {
 	ID         string
 	ProjectID  string

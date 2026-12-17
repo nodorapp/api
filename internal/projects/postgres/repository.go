@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -106,20 +107,53 @@ func (r *Repository) FindProjectByID(ctx context.Context, projectID string) (pro
 	return p, nil
 }
 
-func (r *Repository) UpdateProject(ctx context.Context, projectID string, p projects.Project) (projects.Project, error) {
-	address := p.Address
-	if len(address) == 0 {
-		address = []byte("{}")
+// UpdateProject builds its SET clause from fields: name and is_finished
+// are always written, and every other column is included only when fields
+// marks it true. A column left out of the clause entirely keeps its
+// current value — unlike binding it to NULL, which Postgres can't tell
+// apart from "write NULL" once it's in the query, so the only way to
+// actually leave a column alone is to not mention it at all.
+func (r *Repository) UpdateProject(ctx context.Context, projectID string, p projects.Project, fields projects.ProjectFields) (projects.Project, error) {
+	set := []string{"name = $2", "is_finished = $3"}
+	args := []any{projectID, p.Name, p.IsFinished}
+
+	add := func(column string, value any) {
+		args = append(args, value)
+		set = append(set, fmt.Sprintf("%s = $%d", column, len(args)))
+	}
+
+	if fields.Address {
+		address := p.Address
+		if len(address) == 0 {
+			address = []byte("{}")
+		}
+		args = append(args, string(address))
+		set = append(set, fmt.Sprintf("address = $%d::jsonb", len(args)))
+	}
+	if fields.Latitude {
+		add("latitude", p.Latitude)
+	}
+	if fields.Longitude {
+		add("longitude", p.Longitude)
+	}
+	if fields.InvestmentAmount {
+		add("investment_amount", p.InvestmentAmount)
+	}
+	if fields.SurfaceArea {
+		add("surface_area", p.SurfaceArea)
+	}
+	if fields.StartedAt {
+		add("started_at", p.StartedAt)
+	}
+	if fields.FinishedAt {
+		add("finished_at", p.FinishedAt)
 	}
 
 	out, err := scanProject(r.pool.QueryRow(ctx, `
-		UPDATE projects SET
-			name = $2, address = $3::jsonb, latitude = $4, longitude = $5,
-			investment_amount = $6, surface_area = $7, started_at = $8, finished_at = $9,
-			is_finished = $10
+		UPDATE projects SET `+strings.Join(set, ", ")+`
 		WHERE id = $1::uuid AND deleted_at IS NULL
 		RETURNING `+projectColumns,
-		projectID, p.Name, address, p.Latitude, p.Longitude, p.InvestmentAmount, p.SurfaceArea, p.StartedAt, p.FinishedAt, p.IsFinished,
+		args...,
 	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
