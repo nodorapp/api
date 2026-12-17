@@ -32,6 +32,10 @@ type UserProfile struct {
 	Phone                 string
 	AvatarURL             string
 	CurrentOrganizationID string
+	// Timezone is an IANA zone name (e.g. "America/Mexico_City") the user
+	// picked to view date/times in (ADR-0041) — "" means unset, and a
+	// client falls back to its own browser/OS zone.
+	Timezone string
 }
 
 // ProjectScope is one project-level role grant bundled into an invite

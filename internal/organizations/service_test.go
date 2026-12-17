@@ -130,7 +130,7 @@ func (f *fakeRepository) FindUserProfile(ctx context.Context, userID string) (Us
 	return p, nil
 }
 
-func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error) {
+func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID, timezone string) (UserProfile, error) {
 	p := UserProfile{
 		ID:                    userID,
 		Email:                 userID + "@example.com",
@@ -138,6 +138,7 @@ func (f *fakeRepository) UpdateUserProfile(ctx context.Context, userID, displayN
 		Phone:                 phone,
 		AvatarURL:             avatarURL,
 		CurrentOrganizationID: currentOrganizationID,
+		Timezone:              timezone,
 	}
 	f.profiles[userID] = p
 	return p, nil
@@ -286,7 +287,7 @@ func TestService_UpdateMyProfile_RoundTripsCurrentOrganizationID(t *testing.T) {
 		t.Fatalf("CreateOrganizationWithOwner: %v", err)
 	}
 
-	updated, err := svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", org.ID)
+	updated, err := svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", org.ID, "")
 	if err != nil {
 		t.Fatalf("UpdateMyProfile: %v", err)
 	}
@@ -315,7 +316,7 @@ func TestService_UpdateMyProfile_RejectsOrganizationCallerIsNotMemberOf(t *testi
 		t.Fatalf("CreateOrganizationWithOwner: %v", err)
 	}
 
-	_, err = svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", org.ID)
+	_, err = svc.UpdateMyProfile(context.Background(), "user-1", "Ray", "", "", org.ID, "")
 	if !errors.Is(err, ErrNotAMember) {
 		t.Fatalf("UpdateMyProfile error = %v, want ErrNotAMember", err)
 	}

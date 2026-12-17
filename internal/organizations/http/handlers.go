@@ -57,6 +57,7 @@ type profileResponse struct {
 	Phone                 string `json:"phone"`
 	AvatarURL             string `json:"avatar_url"`
 	CurrentOrganizationID string `json:"current_organization_id"`
+	Timezone              string `json:"timezone"`
 }
 
 func toProfileResponse(p organizations.UserProfile) profileResponse {
@@ -67,6 +68,7 @@ func toProfileResponse(p organizations.UserProfile) profileResponse {
 		Phone:                 p.Phone,
 		AvatarURL:             p.AvatarURL,
 		CurrentOrganizationID: p.CurrentOrganizationID,
+		Timezone:              p.Timezone,
 	}
 }
 
@@ -84,6 +86,7 @@ type updateProfileRequest struct {
 	Phone                 string `json:"phone"`
 	AvatarURL             string `json:"avatar_url"`
 	CurrentOrganizationID string `json:"current_organization_id"`
+	Timezone              string `json:"timezone"`
 }
 
 func (h *Handlers) updateMyProfile(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +103,7 @@ func (h *Handlers) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 		req.Phone,
 		req.AvatarURL,
 		req.CurrentOrganizationID,
+		req.Timezone,
 	)
 	if err != nil {
 		writeOrgError(w, err)

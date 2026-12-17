@@ -25,7 +25,7 @@ type Repository interface {
 	DeleteMembership(ctx context.Context, organizationID, userID string) error
 
 	FindUserProfile(ctx context.Context, userID string) (UserProfile, error)
-	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (UserProfile, error)
+	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID, timezone string) (UserProfile, error)
 
 	// SetCurrentOrganization sets current_organization_id alone — narrower
 	// than UpdateUserProfile's full-profile overwrite, for system-driven

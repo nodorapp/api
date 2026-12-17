@@ -214,9 +214,9 @@ func (r *Repository) FindUserProfile(ctx context.Context, userID string) (organi
 	var p organizations.UserProfile
 	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, email, display_name, coalesce(phone, ''), coalesce(avatar_url, ''),
-			coalesce(current_organization_id::text, '')
+			coalesce(current_organization_id::text, ''), coalesce(timezone, '')
 		FROM users WHERE id = $1::uuid AND deleted_at IS NULL
-	`, userID).Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL, &p.CurrentOrganizationID)
+	`, userID).Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL, &p.CurrentOrganizationID, &p.Timezone)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return organizations.UserProfile{}, organizations.ErrUserNotFound
@@ -226,16 +226,16 @@ func (r *Repository) FindUserProfile(ctx context.Context, userID string) (organi
 	return p, nil
 }
 
-func (r *Repository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID string) (organizations.UserProfile, error) {
+func (r *Repository) UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID, timezone string) (organizations.UserProfile, error) {
 	var p organizations.UserProfile
 	err := r.pool.QueryRow(ctx, `
 		UPDATE users SET display_name = $2, phone = nullif($3, ''), avatar_url = nullif($4, ''),
-			current_organization_id = nullif($5, '')::uuid
+			current_organization_id = nullif($5, '')::uuid, timezone = nullif($6, '')
 		WHERE id = $1::uuid AND deleted_at IS NULL
 		RETURNING id::text, email, display_name, coalesce(phone, ''), coalesce(avatar_url, ''),
-			coalesce(current_organization_id::text, '')
-	`, userID, displayName, phone, avatarURL, currentOrganizationID).
-		Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL, &p.CurrentOrganizationID)
+			coalesce(current_organization_id::text, ''), coalesce(timezone, '')
+	`, userID, displayName, phone, avatarURL, currentOrganizationID, timezone).
+		Scan(&p.ID, &p.Email, &p.DisplayName, &p.Phone, &p.AvatarURL, &p.CurrentOrganizationID, &p.Timezone)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return organizations.UserProfile{}, organizations.ErrUserNotFound
