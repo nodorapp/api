@@ -226,15 +226,20 @@ func (h *Handlers) downloadURL(w http.ResponseWriter, r *http.Request) {
 // --- documents ---
 
 type documentResponse struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id"`
-	Title     string `json:"title"`
-	Category  string `json:"category"`
-	UploadURL string `json:"upload_url,omitempty"`
+	ID           string    `json:"id"`
+	ProjectID    string    `json:"project_id"`
+	Title        string    `json:"title"`
+	Category     string    `json:"category"`
+	MediaAssetID string    `json:"media_asset_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	UploadURL    string    `json:"upload_url,omitempty"`
 }
 
 func toDocumentResponse(d observations.Document, uploadURL string) documentResponse {
-	return documentResponse{ID: d.ID, ProjectID: d.ProjectID, Title: d.Title, Category: d.Category, UploadURL: uploadURL}
+	return documentResponse{
+		ID: d.ID, ProjectID: d.ProjectID, Title: d.Title, Category: d.Category,
+		MediaAssetID: d.MediaAssetID, CreatedAt: d.CreatedAt, UploadURL: uploadURL,
+	}
 }
 
 type createDocumentRequest struct {

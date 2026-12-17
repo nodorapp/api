@@ -262,8 +262,19 @@ func (s *Service) ConfirmDocumentUpload(ctx context.Context, userID, documentID 
 	if err := s.requirePermission(ctx, userID, doc.ProjectID, "document.upload"); err != nil {
 		return Document{}, err
 	}
+	asset, err := s.repo.FindMediaAssetByID(ctx, doc.MediaAssetID)
+	if err != nil {
+		return Document{}, err
+	}
 	if err := s.repo.MarkMediaAssetAvailable(ctx, doc.MediaAssetID); err != nil {
 		return Document{}, err
+	}
+
+	// A document consumes storage the same as a photo does — see
+	// ConfirmObservationMediaUpload's own comment on why storage_gb is
+	// tracked in raw bytes rather than whole GB.
+	if organizationID, err := s.projects.FindProjectOrganizationID(ctx, doc.ProjectID); err == nil {
+		s.trackUsage(ctx, organizationID, "storage_gb", int(asset.SizeBytes))
 	}
 	return doc, nil
 }

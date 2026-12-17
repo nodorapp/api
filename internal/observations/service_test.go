@@ -466,6 +466,26 @@ func TestService_CreateAndConfirmDocument(t *testing.T) {
 	}
 }
 
+func TestService_ConfirmDocumentUpload_TracksStorageUsage(t *testing.T) {
+	repo := newFakeRepository()
+	usage := &fakeUsageTracker{}
+	svc := NewService(repo, fakeMembers{}, fakePerms{granted: map[string]bool{"user-1|project-1|document.upload": true}}, fakeStorage{},
+		fakeOrgMembers{}, fakeOrgPerms{}, fakePlatformAdmin{}, fakePlanFeatures{},
+		fakeProjectLookup{orgByProject: map[string]string{"project-1": "org-1"}}, usage)
+
+	doc, _, err := svc.CreateDocument(context.Background(), "user-1", "project-1", "Permit", CategoryLegal, "application/pdf", 4096)
+	if err != nil {
+		t.Fatalf("CreateDocument: %v", err)
+	}
+	if _, err := svc.ConfirmDocumentUpload(context.Background(), "user-1", doc.ID); err != nil {
+		t.Fatalf("ConfirmDocumentUpload: %v", err)
+	}
+
+	if got := usage.deltas["org-1|storage_gb"]; got != 4096 {
+		t.Errorf("usage delta for org-1|storage_gb = %d, want 4096 (the document's raw byte size)", got)
+	}
+}
+
 func TestService_ListDocuments_RequiresMembership(t *testing.T) {
 	repo := newFakeRepository()
 	granted := map[string]bool{"user-1|project-1|document.upload": true}
