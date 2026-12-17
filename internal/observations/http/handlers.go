@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/nodorapp/api/internal/observations"
 	"github.com/nodorapp/api/internal/platform/auth"
@@ -45,17 +46,19 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 // --- observations ---
 
 type observationResponse struct {
-	ID               string   `json:"id"`
-	ProjectID        string   `json:"project_id"`
-	SequenceNumber   int      `json:"sequence_number"`
-	Kind             string   `json:"kind"`
-	Comment          string   `json:"comment,omitempty"`
-	ClassificationID *string  `json:"classification_id,omitempty"`
-	Latitude         *float64 `json:"latitude,omitempty"`
-	Longitude        *float64 `json:"longitude,omitempty"`
-	Status           string   `json:"status"`
-	IsHidden         bool     `json:"is_hidden"`
-	CreatedFrom      string   `json:"created_from"`
+	ID               string    `json:"id"`
+	ProjectID        string    `json:"project_id"`
+	SequenceNumber   int       `json:"sequence_number"`
+	Kind             string    `json:"kind"`
+	Comment          string    `json:"comment,omitempty"`
+	ClassificationID *string   `json:"classification_id,omitempty"`
+	Latitude         *float64  `json:"latitude,omitempty"`
+	Longitude        *float64  `json:"longitude,omitempty"`
+	Status           string    `json:"status"`
+	IsHidden         bool      `json:"is_hidden"`
+	CreatedFrom      string    `json:"created_from"`
+	CreatedBy        string    `json:"created_by"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 func toObservationResponse(o observations.Observation) observationResponse {
@@ -63,7 +66,7 @@ func toObservationResponse(o observations.Observation) observationResponse {
 		ID: o.ID, ProjectID: o.ProjectID, SequenceNumber: o.SequenceNumber, Kind: o.Kind,
 		Comment: o.Comment, ClassificationID: o.ClassificationID,
 		Latitude: o.Latitude, Longitude: o.Longitude, Status: o.Status, IsHidden: o.IsHidden,
-		CreatedFrom: o.CreatedFrom,
+		CreatedFrom: o.CreatedFrom, CreatedBy: o.CreatedBy, CreatedAt: o.CreatedAt,
 	}
 }
 
