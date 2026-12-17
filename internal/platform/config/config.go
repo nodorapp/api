@@ -42,9 +42,13 @@ type Config struct {
 // Load reads the configuration from the process environment. DatabaseURL,
 // RedisURL, FirebaseProjectID, and AuthJWTSecret are required because
 // internal/platform/db, internal/platform/redisclient, and
-// internal/platform/auth all need them to function (ADR-0029); the rest are
-// left optional until the modules that use them (billing, observations) are
-// built in later phases.
+// internal/platform/auth all need them to function (ADR-0029). The Spaces
+// credentials are required too: every client (web and mobile) uploads and
+// downloads observation/document files by PUTting/GETting a URL this
+// backend presigns (internal/platform/storage, ADR-0008), so a missing key
+// here would only surface later as a runtime failure on the first real
+// upload — failing at startup instead. Stripe/APIBaseURL/Sentry are left
+// optional: billing and error reporting can run with either off.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
@@ -78,6 +82,18 @@ func Load() (Config, error) {
 	}
 	if cfg.AuthJWTSecret == "" {
 		return Config{}, fmt.Errorf("AUTH_JWT_SECRET is required")
+	}
+	if cfg.SpacesKey == "" {
+		return Config{}, fmt.Errorf("SPACES_KEY is required")
+	}
+	if cfg.SpacesSecret == "" {
+		return Config{}, fmt.Errorf("SPACES_SECRET is required")
+	}
+	if cfg.SpacesBucket == "" {
+		return Config{}, fmt.Errorf("SPACES_BUCKET is required")
+	}
+	if cfg.SpacesRegion == "" {
+		return Config{}, fmt.Errorf("SPACES_REGION is required")
 	}
 
 	return cfg, nil

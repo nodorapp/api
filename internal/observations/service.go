@@ -404,13 +404,13 @@ func (s *Service) requireClassificationManage(ctx context.Context, userID string
 	if !allowed {
 		return ErrPermissionDenied
 	}
-	enabled, err := s.hasCustomClassificationsFeature(ctx, *organizationID)
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return ErrCustomClassificationsNotAvailable
-	}
+	// Custom classifications are free for every organization for now,
+	// deliberately not gated on hasCustomClassificationsFeature yet — the
+	// console-side feature just shipped and the product call is to hold
+	// off on billing gates until it's seen working end to end. The
+	// custom_observation_classifications plan feature (ADR-0010) stays
+	// seeded on the pro plan so flipping this back on later is a one-line
+	// change, not a new migration.
 	return nil
 }
 

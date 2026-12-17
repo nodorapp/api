@@ -480,24 +480,19 @@ func TestService_CreateClassification_PlatformRequiresPlatformAdmin(t *testing.T
 	}
 }
 
-func TestService_CreateClassification_OrgRequiresPlanFeature(t *testing.T) {
+func TestService_CreateClassification_OrgDoesNotRequirePlanFeatureYet(t *testing.T) {
+	// Custom classifications are free for every organization for now
+	// (product decision: hold off on billing gates until the feature has
+	// shipped and been seen working) — an org with the manage permission
+	// can create its own list regardless of the custom_observation_classifications
+	// plan feature.
 	repo := newFakeRepository()
-	granted := map[string]bool{"user-1|org-1|observation_classification.manage": true}
-	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{},
-		fakeOrgPerms{granted: granted}, fakePlatformAdmin{},
-		fakePlanFeatures{enabled: map[string]bool{"org-1|custom_observation_classifications": true}})
-
-	orgID := "org-1"
-	if _, err := svc.CreateClassification(context.Background(), "user-1", &orgID, "Custom", 1); err != nil {
-		t.Fatalf("expected the Pro-plan org to create its own classification, got %v", err)
-	}
-
 	freeOrgID := "org-2"
 	freeGranted := map[string]bool{"user-1|org-2|observation_classification.manage": true}
-	svc = NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{},
+	svc := NewService(repo, fakeMembers{}, fakePerms{}, fakeStorage{}, fakeOrgMembers{},
 		fakeOrgPerms{granted: freeGranted}, fakePlatformAdmin{}, fakePlanFeatures{})
-	if _, err := svc.CreateClassification(context.Background(), "user-1", &freeOrgID, "Custom", 1); !errors.Is(err, ErrCustomClassificationsNotAvailable) {
-		t.Fatalf("expected ErrCustomClassificationsNotAvailable on a plan without the feature, got %v", err)
+	if _, err := svc.CreateClassification(context.Background(), "user-1", &freeOrgID, "Custom", 1); err != nil {
+		t.Fatalf("expected an org without the plan feature to still create its own classification, got %v", err)
 	}
 }
 
