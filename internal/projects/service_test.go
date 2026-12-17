@@ -201,7 +201,7 @@ func (f *fakeRepository) ListMemberProjectIDs(ctx context.Context, userID string
 func (f *fakeRepository) ListMemberships(ctx context.Context, projectID string) ([]Membership, error) {
 	var out []Membership
 	for _, m := range f.memberships {
-		if m.ProjectID == projectID {
+		if m.ProjectID == projectID && m.IsActive {
 			out = append(out, m)
 		}
 	}
@@ -578,6 +578,41 @@ func TestService_IsProjectMember(t *testing.T) {
 	}
 	if isMember {
 		t.Error("a user with no membership row should not be reported as a member")
+	}
+}
+
+func TestService_RemoveMembership_RefusesToRemoveTheLastMember(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+
+	if err := svc.RemoveMembership(context.Background(), "creator", p.ID, "creator"); !errors.Is(err, ErrLastMember) {
+		t.Fatalf("RemoveMembership error = %v, want ErrLastMember", err)
+	}
+	if _, err := repo.FindMembership(context.Background(), p.ID, "creator"); err != nil {
+		t.Errorf("the last member should still be active after a refused removal: %v", err)
+	}
+}
+
+func TestService_RemoveMembership_AllowsRemovingWhenAnotherMemberRemains(t *testing.T) {
+	repo := newFakeRepository()
+	svc := newTestService(repo, map[string]bool{"creator|org-1|project.create": true}, nil, nil)
+	p, _ := svc.CreateProject(context.Background(), "creator", "org-1", Project{Name: "Tower"})
+	svc.projectPerms = fakeProjectPermissionChecker{granted: map[string]bool{
+		"creator|" + p.ID + "|project.manage_team": true,
+	}}
+	if _, err := svc.AddMembership(context.Background(), "creator", p.ID, "user-2", "org-1", "role-collaborator"); err != nil {
+		t.Fatalf("AddMembership: %v", err)
+	}
+
+	if err := svc.RemoveMembership(context.Background(), "creator", p.ID, "user-2"); err != nil {
+		t.Fatalf("RemoveMembership: %v", err)
+	}
+	if _, err := repo.FindMembership(context.Background(), p.ID, "user-2"); !errors.Is(err, ErrNotAMember) {
+		t.Errorf("expected user-2's membership to be deactivated, got %v", err)
 	}
 }
 

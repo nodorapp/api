@@ -268,6 +268,13 @@ func (s *Service) RemoveMembership(ctx context.Context, actingUserID, projectID,
 	if err := s.requireProjectPermission(ctx, actingUserID, projectID, "project.manage_team"); err != nil {
 		return err
 	}
+	active, err := s.repo.ListMemberships(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("listing memberships: %w", err)
+	}
+	if len(active) <= 1 {
+		return ErrLastMember
+	}
 	return s.repo.DeactivateMembership(ctx, projectID, targetUserID, actingUserID)
 }
 

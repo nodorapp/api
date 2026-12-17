@@ -24,6 +24,11 @@ var (
 	ErrMembershipNotFound = errors.New("membership not found")
 	ErrAlreadyMember      = errors.New("user is already a member of this project")
 
+	// ErrLastMember guards against orphaning a project: every project needs
+	// at least one active member, so the last one can't be removed (the
+	// project itself must be deleted instead).
+	ErrLastMember = errors.New("cannot remove the project's last member")
+
 	// ErrInvalidRoleOrScope surfaces a rejection from the schema's own
 	// enforce_role_scope/enforce_ceiling_role_scope triggers (ADR-0025): a
 	// role_id with the wrong scope, or a custom role from the wrong

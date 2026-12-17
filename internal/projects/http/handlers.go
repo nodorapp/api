@@ -498,7 +498,8 @@ func writeProjectError(w http.ResponseWriter, err error) {
 		errors.Is(err, projects.ErrRoleExceedsCeiling):
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case errors.Is(err, projects.ErrAlreadyLinked),
-		errors.Is(err, projects.ErrAlreadyMember):
+		errors.Is(err, projects.ErrAlreadyMember),
+		errors.Is(err, projects.ErrLastMember):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, projects.ErrInvalidRoleOrScope):
 		http.Error(w, err.Error(), http.StatusBadRequest)

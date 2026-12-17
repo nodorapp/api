@@ -425,7 +425,7 @@ func (r *Repository) ListMemberships(ctx context.Context, projectID string) ([]p
 		FROM project_memberships pm
 		JOIN users u ON u.id = pm.user_id
 		JOIN roles ro ON ro.id = pm.role_id
-		WHERE pm.project_id = $1::uuid
+		WHERE pm.project_id = $1::uuid AND pm.is_active
 		ORDER BY pm.created_at
 	`, projectID)
 	if err != nil {

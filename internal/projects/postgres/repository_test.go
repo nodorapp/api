@@ -120,6 +120,61 @@ func TestRepository_UpdateProject_OnlyWritesFieldsMarked(t *testing.T) {
 	}
 }
 
+// TestRepository_ListMemberships_ExcludesInactiveMembers guards a real bug:
+// the query used to have no is_active filter at all, so a removed member
+// would linger in the list forever (and projects.Service's "don't remove
+// the project's last member" guard, which counts this list, would have
+// been fooled by it).
+func TestRepository_ListMemberships_ExcludesInactiveMembers(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	orgID, creatorID := seedOrgAndUser(t, pool)
+
+	p, err := repo.CreateProject(ctx, projects.Project{OrganizationID: orgID, Name: "Tower", CreatedBy: creatorID})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	var secondUserID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO users (firebase_uid, email, display_name) VALUES ('fb-second', 'second@example.com', 'Second User') RETURNING id::text`,
+	).Scan(&secondUserID); err != nil {
+		t.Fatalf("seeding second user: %v", err)
+	}
+	var collaboratorRoleID string
+	if err := pool.QueryRow(ctx,
+		`SELECT id::text FROM roles WHERE organization_id IS NULL AND scope = 'project' AND name = 'collaborator'`,
+	).Scan(&collaboratorRoleID); err != nil {
+		t.Fatalf("finding collaborator role: %v", err)
+	}
+	if _, err := repo.AddMembership(ctx, projects.Membership{
+		ProjectID: p.ID, UserID: secondUserID, OrganizationID: orgID, RoleID: collaboratorRoleID,
+	}); err != nil {
+		t.Fatalf("AddMembership: %v", err)
+	}
+
+	before, err := repo.ListMemberships(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("ListMemberships: %v", err)
+	}
+	if len(before) != 2 {
+		t.Fatalf("expected 2 active memberships before removal, got %d", len(before))
+	}
+
+	if err := repo.DeactivateMembership(ctx, p.ID, secondUserID, creatorID); err != nil {
+		t.Fatalf("DeactivateMembership: %v", err)
+	}
+
+	after, err := repo.ListMemberships(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("ListMemberships: %v", err)
+	}
+	if len(after) != 1 || after[0].UserID != creatorID {
+		t.Fatalf("expected only the creator's membership after removal, got %+v", after)
+	}
+}
+
 // assertSameAddress compares decoded JSON rather than raw bytes: Postgres
 // reformats jsonb (e.g. a space after each colon), so a literal byte
 // comparison against what was inserted would fail even when the content
