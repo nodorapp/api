@@ -175,12 +175,27 @@ type checklistResponse struct {
 	Location            string                  `json:"location,omitempty"`
 	IsFinished          bool                    `json:"is_finished"`
 	Items               []checklistItemResponse `json:"items,omitempty"`
+	// ItemCount/CheckedCount are always right, whether or not Items was
+	// filled in — see ChecklistTemplate.ItemCount's comment for why the
+	// list endpoint needs this instead of len(Items).
+	ItemCount    int `json:"item_count"`
+	CheckedCount int `json:"checked_count"`
 }
 
 func toChecklistResponse(c checklists.Checklist, items []checklists.ChecklistItem) checklistResponse {
 	resp := checklistResponse{
 		ID: c.ID, ProjectID: c.ProjectID, ChecklistTemplateID: c.ChecklistTemplateID,
 		Version: c.Version, IsCurrent: c.IsCurrent, Location: c.Location, IsFinished: c.IsFinished,
+		ItemCount: c.ItemCount, CheckedCount: c.CheckedCount,
+	}
+	if items != nil {
+		resp.ItemCount = len(items)
+		resp.CheckedCount = 0
+		for _, i := range items {
+			if i.Passes != nil {
+				resp.CheckedCount++
+			}
+		}
 	}
 	for _, i := range items {
 		resp.Items = append(resp.Items, checklistItemResponse{ID: i.ID, Concept: i.Concept, Passes: i.Passes, Comment: i.Comment})

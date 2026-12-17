@@ -63,6 +63,14 @@ type Checklist struct {
 	IsArchived          bool
 	CreatedBy           string
 	CreatedAt           time.Time
+	// ItemCount and CheckedCount are populated only by
+	// ListChecklistsByProject, the same way ChecklistTemplate.ItemCount
+	// is: that listing skips each checklist's full items, so it needs
+	// counts computed separately to show progress ("3 of 5 checked")
+	// without shipping every item. Every other path returns real items,
+	// so callers there should derive counts from those instead.
+	ItemCount    int
+	CheckedCount int
 }
 
 // ChecklistItem is one row of a filled checklist, copied from the

@@ -390,7 +390,62 @@ func (r *Repository) ListChecklistsByProject(ctx context.Context, projectID stri
 		}
 		list = append(list, c)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	counts, err := r.countChecklistItems(ctx, checklistIDs(list))
+	if err != nil {
+		return nil, fmt.Errorf("counting checklist items: %w", err)
+	}
+	for i := range list {
+		c := counts[list[i].ID]
+		list[i].ItemCount, list[i].CheckedCount = c.total, c.checked
+	}
+	return list, nil
+}
+
+func checklistIDs(list []checklists.Checklist) []string {
+	ids := make([]string, len(list))
+	for i, c := range list {
+		ids[i] = c.ID
+	}
+	return ids
+}
+
+type itemCounts struct {
+	total   int
+	checked int
+}
+
+// countChecklistItems returns each checklist's total item count and how
+// many of those are checked (Passes filled in), in one query —
+// ListChecklistsByProject's caller wants per-checklist progress, not the
+// N+1 queries looping ListChecklistItems would cost.
+func (r *Repository) countChecklistItems(ctx context.Context, checklistIDs []string) (map[string]itemCounts, error) {
+	counts := make(map[string]itemCounts, len(checklistIDs))
+	if len(checklistIDs) == 0 {
+		return counts, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT checklist_id::text, count(*), count(passes)
+		FROM checklist_items
+		WHERE checklist_id::text = ANY($1)
+		GROUP BY checklist_id`, checklistIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var c itemCounts
+		if err := rows.Scan(&id, &c.total, &c.checked); err != nil {
+			return nil, err
+		}
+		counts[id] = c
+	}
+	return counts, rows.Err()
 }
 
 func (r *Repository) UpdateChecklistItem(ctx context.Context, itemID string, passes *bool, comment string) (checklists.ChecklistItem, error) {
