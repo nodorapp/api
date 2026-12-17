@@ -10,10 +10,13 @@ import (
 // *http.ServeMux, optionally already wrapped with Sentry's sentryhttp
 // middleware), wrapping it with the standard middleware stack: panic
 // recovery (outermost, so it catches panics anywhere below it, including
-// ones sentryhttp reports and re-panics), request id, then structured
-// request logging.
-func New(addr string, next http.Handler, logger *slog.Logger) *http.Server {
-	handler := Recover(logger)(RequestID(Logging(logger)(next)))
+// ones sentryhttp reports and re-panics), request id, structured request
+// logging, then CORS (innermost, so it can short-circuit a browser's
+// preflight OPTIONS request before it ever reaches the mux, which would
+// otherwise answer with its own 405 since routes are registered with a
+// specific method per ADR-0028's "POST /auth/login" style patterns).
+func New(addr string, next http.Handler, logger *slog.Logger, allowedOrigins []string) *http.Server {
+	handler := Recover(logger)(RequestID(Logging(logger)(CORS(allowedOrigins)(next))))
 
 	return &http.Server{
 		Addr:         addr,

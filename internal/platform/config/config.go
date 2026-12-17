@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Config holds the API's runtime configuration, loaded from environment
@@ -22,6 +23,12 @@ type Config struct {
 	SpacesSecret string
 	SpacesBucket string
 	SpacesRegion string
+
+	// CORSAllowedOrigins lists the browser origins apps/console may be
+	// served from (e.g. http://localhost:5173 in dev, the real console
+	// domain in production) — mobile's native HTTP client never needs
+	// this, since CORS is a browser-only mechanism (ADR-0038).
+	CORSAllowedOrigins []string
 
 	// SentryDSN is optional: an empty value leaves the Sentry SDK uninitialized
 	// (sentry.Init no-ops), so Sentry stays off until this is set.
@@ -53,6 +60,7 @@ func Load() (Config, error) {
 		SpacesRegion:        os.Getenv("SPACES_REGION"),
 		SentryDSN:           os.Getenv("SENTRY_DSN"),
 		SentryEnvironment:   os.Getenv("SENTRY_ENVIRONMENT"),
+		CORSAllowedOrigins:  splitAndTrim(os.Getenv("CORS_ALLOWED_ORIGINS")),
 	}
 
 	if cfg.SentryEnvironment == "" {
@@ -73,4 +81,19 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func splitAndTrim(commaSeparated string) []string {
+	if commaSeparated == "" {
+		return nil
+	}
+
+	parts := strings.Split(commaSeparated, ",")
+	origins := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			origins = append(origins, trimmed)
+		}
+	}
+	return origins
 }

@@ -169,7 +169,7 @@ func main() {
 		WaitForDelivery: false,
 		Timeout:         5 * time.Second,
 	})
-	srv := httpserver.New(":8080", sentryHandler.Handle(mux), logger)
+	srv := httpserver.New(":8080", sentryHandler.Handle(mux), logger, cfg.CORSAllowedOrigins)
 
 	go func() {
 		logger.Info("http_server_starting", "addr", srv.Addr)

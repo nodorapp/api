@@ -72,6 +72,38 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
+// CORS allows the web console's browser origin(s) to call this API. Mobile's
+// Dio client never triggers this (CORS is a browser-only mechanism), so
+// nothing like it existed before the console (ADR-0038). It answers a
+// preflight OPTIONS request directly — the mux never sees it, since routes
+// are registered per-method and would otherwise 405 it — and tags every
+// other response from an allowed origin so the browser accepts it.
+func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
+	allowed := make(map[string]bool, len(allowedOrigins))
+	for _, origin := range allowedOrigins {
+		allowed[origin] = true
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			if origin != "" && allowed[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+			}
+
+			if r.Method == http.MethodOptions {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // Recover turns a panic in any handler below it into a logged 500 instead of
 // crashing the process.
 func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
