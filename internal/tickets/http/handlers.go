@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/nodorapp/api/internal/platform/auth"
 	"github.com/nodorapp/api/internal/tickets"
@@ -38,14 +39,25 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 // --- tickets ---
 
 type ticketResponse struct {
-	ID             string `json:"id"`
-	OrganizationID string `json:"organization_id"`
-	Title          string `json:"title"`
-	IsClosed       bool   `json:"is_closed"`
+	ID             string    `json:"id"`
+	OrganizationID string    `json:"organization_id"`
+	Title          string    `json:"title"`
+	IsClosed       bool      `json:"is_closed"`
+	CreatedBy      string    `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func toTicketResponse(t tickets.Ticket) ticketResponse {
-	return ticketResponse{ID: t.ID, OrganizationID: t.OrganizationID, Title: t.Title, IsClosed: t.IsClosed}
+	return ticketResponse{
+		ID:             t.ID,
+		OrganizationID: t.OrganizationID,
+		Title:          t.Title,
+		IsClosed:       t.IsClosed,
+		CreatedBy:      t.CreatedBy,
+		CreatedAt:      t.CreatedAt,
+		UpdatedAt:      t.UpdatedAt,
+	}
 }
 
 type createTicketRequest struct {
@@ -99,14 +111,15 @@ func (h *Handlers) closeTicket(w http.ResponseWriter, r *http.Request) {
 // --- messages ---
 
 type messageResponse struct {
-	ID       string `json:"id"`
-	TicketID string `json:"ticket_id"`
-	AuthorID string `json:"author_id"`
-	Message  string `json:"message"`
+	ID        string    `json:"id"`
+	TicketID  string    `json:"ticket_id"`
+	AuthorID  string    `json:"author_id"`
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func toMessageResponse(m tickets.Message) messageResponse {
-	return messageResponse{ID: m.ID, TicketID: m.TicketID, AuthorID: m.AuthorID, Message: m.Message}
+	return messageResponse{ID: m.ID, TicketID: m.TicketID, AuthorID: m.AuthorID, Message: m.Message, CreatedAt: m.CreatedAt}
 }
 
 type createMessageRequest struct {
@@ -145,11 +158,13 @@ func (h *Handlers) listMessages(w http.ResponseWriter, r *http.Request) {
 type attachmentResponse struct {
 	ID        string `json:"id"`
 	Status    string `json:"status"`
+	MimeType  string `json:"mime_type,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
 	UploadURL string `json:"upload_url,omitempty"`
 }
 
 func toAttachmentResponse(a tickets.Attachment, uploadURL string) attachmentResponse {
-	return attachmentResponse{ID: a.ID, Status: a.Status, UploadURL: uploadURL}
+	return attachmentResponse{ID: a.ID, Status: a.Status, MimeType: a.MimeType, SizeBytes: a.SizeBytes, UploadURL: uploadURL}
 }
 
 type requestMediaRequest struct {

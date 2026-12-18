@@ -56,7 +56,7 @@ func (r *Repository) FindTicketByID(ctx context.Context, ticketID string) (ticke
 
 func (r *Repository) ListTicketsByOrganization(ctx context.Context, organizationID string) ([]tickets.Ticket, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT `+ticketColumns+` FROM tickets WHERE organization_id = $1::uuid ORDER BY created_at DESC
+		SELECT `+ticketColumns+` FROM tickets WHERE organization_id = $1::uuid ORDER BY updated_at DESC
 	`, organizationID)
 	if err != nil {
 		return nil, fmt.Errorf("listing tickets: %w", err)
