@@ -19,6 +19,20 @@ type Config struct {
 	StripeWebhookSecret string
 	APIBaseURL          string
 
+	// WebBaseURL is apps/console's own public base URL, used to build
+	// the invite-accept link an invitation email sends (e.g.
+	// https://console.nodora.app/invite?token=...). No ADR sets this;
+	// a local-dev default is harmless, the same reasoning as APIBaseURL.
+	WebBaseURL string
+
+	// ResendAPIKey/ResendFromAddress configure transactional email
+	// (ADR-0012). Both optional: an empty ResendAPIKey leaves
+	// internal/platform/email.Client logging instead of sending, so
+	// welcome/invite/purchase-receipt email stays off until a real key
+	// is set, the same "off until configured" shape as SentryDSN below.
+	ResendAPIKey      string
+	ResendFromAddress string
+
 	SpacesKey    string
 	SpacesSecret string
 	SpacesBucket string
@@ -47,8 +61,9 @@ type Config struct {
 // downloads observation/document files by PUTting/GETting a URL this
 // backend presigns (internal/platform/storage, ADR-0008), so a missing key
 // here would only surface later as a runtime failure on the first real
-// upload — failing at startup instead. Stripe/APIBaseURL/Sentry are left
-// optional: billing and error reporting can run with either off.
+// upload — failing at startup instead. Stripe/APIBaseURL/Sentry/Resend are
+// left optional: billing, error reporting, and transactional email can
+// each run with their own off.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
@@ -58,6 +73,9 @@ func Load() (Config, error) {
 		StripeSecretKey:     os.Getenv("STRIPE_SECRET_KEY"),
 		StripeWebhookSecret: os.Getenv("STRIPE_WEBHOOK_SECRET"),
 		APIBaseURL:          os.Getenv("API_BASE_URL"),
+		WebBaseURL:          os.Getenv("WEB_BASE_URL"),
+		ResendAPIKey:        os.Getenv("RESEND_API_KEY"),
+		ResendFromAddress:   os.Getenv("RESEND_FROM_ADDRESS"),
 		SpacesKey:           os.Getenv("SPACES_KEY"),
 		SpacesSecret:        os.Getenv("SPACES_SECRET"),
 		SpacesBucket:        os.Getenv("SPACES_BUCKET"),
@@ -94,6 +112,9 @@ func Load() (Config, error) {
 	}
 	if cfg.SpacesRegion == "" {
 		return Config{}, fmt.Errorf("SPACES_REGION is required")
+	}
+	if cfg.ResendAPIKey != "" && cfg.ResendFromAddress == "" {
+		return Config{}, fmt.Errorf("RESEND_FROM_ADDRESS is required when RESEND_API_KEY is set")
 	}
 
 	return cfg, nil

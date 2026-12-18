@@ -274,13 +274,29 @@ func (f fakePermissionChecker) CheckOrgPermission(ctx context.Context, userID, o
 	return f.granted[userID+"|"+organizationID+"|"+permissionKey], nil
 }
 
+// fakeEmailSender records every send instead of delivering anything —
+// enough for tests to assert an invite email was (or wasn't) sent,
+// without a real EmailSender.
+type fakeEmailSender struct {
+	sent []sentEmail
+}
+
+type sentEmail struct {
+	to, subject, htmlBody, textBody string
+}
+
+func (f *fakeEmailSender) Send(ctx context.Context, to, subject, htmlBody, textBody string) error {
+	f.sent = append(f.sent, sentEmail{to: to, subject: subject, htmlBody: htmlBody, textBody: textBody})
+	return nil
+}
+
 // current_organization_id is session-landing convenience only (ADR-0037),
 // never consulted for authorization — this just checks GetMyProfile and
 // UpdateMyProfile round-trip it like any other profile field, given the
 // caller actually belongs to the organization being set.
 func TestService_UpdateMyProfile_RoundTripsCurrentOrganizationID(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, err := repo.CreateOrganizationWithOwner(context.Background(), "user-1", "Acme", "")
 	if err != nil {
@@ -309,7 +325,7 @@ func TestService_UpdateMyProfile_RoundTripsCurrentOrganizationID(t *testing.T) {
 // the caller has no membership row for.
 func TestService_UpdateMyProfile_RejectsOrganizationCallerIsNotMemberOf(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, err := repo.CreateOrganizationWithOwner(context.Background(), "user-2", "Someone Else's Org", "")
 	if err != nil {
@@ -324,7 +340,7 @@ func TestService_UpdateMyProfile_RejectsOrganizationCallerIsNotMemberOf(t *testi
 
 func TestService_CreateOrganization_CreatorBecomesOwner(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, err := svc.CreateOrganization(context.Background(), "user-1", "Acme", "")
 	if err != nil {
@@ -342,7 +358,7 @@ func TestService_CreateOrganization_CreatorBecomesOwner(t *testing.T) {
 
 func TestService_RemoveMember_ProtectsOwner(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"admin-1|org-1|member.remove": true}})
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"admin-1|org-1|member.remove": true}}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 
@@ -354,7 +370,7 @@ func TestService_RemoveMember_ProtectsOwner(t *testing.T) {
 
 func TestService_RemoveMember_RequiresPermission(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{}) // nothing granted
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173") // nothing granted
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	repo.AddOrgMembership(context.Background(), org.ID, "member-1", "role-member", "owner-1")
@@ -367,7 +383,7 @@ func TestService_RemoveMember_RequiresPermission(t *testing.T) {
 
 func TestService_AcceptInvite_RejectsEmailMismatch(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}})
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	invite, err := svc.CreateInvite(context.Background(), "owner-1", org.ID, "invited@example.com", "role-member", nil)
@@ -375,7 +391,7 @@ func TestService_AcceptInvite_RejectsEmailMismatch(t *testing.T) {
 		t.Fatalf("CreateInvite: %v", err)
 	}
 
-	err = svc.AcceptInvite(context.Background(), "user-2", "someone-else@example.com", invite.Token)
+	_, err = svc.AcceptInvite(context.Background(), "user-2", "someone-else@example.com", invite.Token)
 	if !errors.Is(err, ErrInviteEmailMismatch) {
 		t.Fatalf("AcceptInvite error = %v, want ErrInviteEmailMismatch", err)
 	}
@@ -383,14 +399,14 @@ func TestService_AcceptInvite_RejectsEmailMismatch(t *testing.T) {
 
 func TestService_AcceptInvite_RejectsExpired(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	repo.invites["tok-expired"] = Invite{
 		ID: "invite-1", OrganizationID: "org-1", Email: "invited@example.com",
 		RoleID: "role-member", Token: "tok-expired", ExpiresAt: time.Now().Add(-time.Hour),
 	}
 
-	err := svc.AcceptInvite(context.Background(), "user-2", "invited@example.com", "tok-expired")
+	_, err := svc.AcceptInvite(context.Background(), "user-2", "invited@example.com", "tok-expired")
 	if !errors.Is(err, ErrInviteExpired) {
 		t.Fatalf("AcceptInvite error = %v, want ErrInviteExpired", err)
 	}
@@ -398,7 +414,7 @@ func TestService_AcceptInvite_RejectsExpired(t *testing.T) {
 
 func TestService_AcceptInvite_RejectsAlreadyAccepted(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	acceptedAt := time.Now().Add(-time.Minute)
 	repo.invites["tok-used"] = Invite{
@@ -406,7 +422,7 @@ func TestService_AcceptInvite_RejectsAlreadyAccepted(t *testing.T) {
 		RoleID: "role-member", Token: "tok-used", ExpiresAt: time.Now().Add(time.Hour), AcceptedAt: &acceptedAt,
 	}
 
-	err := svc.AcceptInvite(context.Background(), "user-2", "invited@example.com", "tok-used")
+	_, err := svc.AcceptInvite(context.Background(), "user-2", "invited@example.com", "tok-used")
 	if !errors.Is(err, ErrInviteAlreadyAccepted) {
 		t.Fatalf("AcceptInvite error = %v, want ErrInviteAlreadyAccepted", err)
 	}
@@ -414,7 +430,7 @@ func TestService_AcceptInvite_RejectsAlreadyAccepted(t *testing.T) {
 
 func TestService_AcceptInvite_Success(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}})
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	invite, err := svc.CreateInvite(context.Background(), "owner-1", org.ID, "invited@example.com",
@@ -424,9 +440,12 @@ func TestService_AcceptInvite_Success(t *testing.T) {
 	}
 
 	// Case-insensitive match (citext semantics), matching organizations.Invite.Email's source column.
-	err = svc.AcceptInvite(context.Background(), "user-2", "INVITED@example.com", invite.Token)
+	acceptedOrg, err := svc.AcceptInvite(context.Background(), "user-2", "INVITED@example.com", invite.Token)
 	if err != nil {
 		t.Fatalf("AcceptInvite: %v", err)
+	}
+	if acceptedOrg.ID != org.ID {
+		t.Errorf("AcceptInvite organization = %s, want %s", acceptedOrg.ID, org.ID)
 	}
 
 	membership, err := repo.FindMembership(context.Background(), org.ID, "user-2")
@@ -440,7 +459,7 @@ func TestService_AcceptInvite_Success(t *testing.T) {
 		t.Errorf("expected 1 project membership from project_scopes, got %d", len(repo.projectMemberships))
 	}
 
-	reAccept := svc.AcceptInvite(context.Background(), "user-3", "invited@example.com", invite.Token)
+	_, reAccept := svc.AcceptInvite(context.Background(), "user-3", "invited@example.com", invite.Token)
 	if !errors.Is(reAccept, ErrInviteAlreadyAccepted) {
 		t.Errorf("re-accepting a consumed invite = %v, want ErrInviteAlreadyAccepted", reAccept)
 	}
@@ -448,7 +467,7 @@ func TestService_AcceptInvite_Success(t *testing.T) {
 
 func TestService_AcceptInvite_RejectsIfAlreadyMember(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	// An invite addressed to the org's own owner, at the owner's real
@@ -459,7 +478,7 @@ func TestService_AcceptInvite_RejectsIfAlreadyMember(t *testing.T) {
 		RoleID: "role-member", Token: "tok-self", ExpiresAt: time.Now().Add(time.Hour),
 	}
 
-	err := svc.AcceptInvite(context.Background(), "owner-1", "owner-1@example.com", "tok-self")
+	_, err := svc.AcceptInvite(context.Background(), "owner-1", "owner-1@example.com", "tok-self")
 	if !errors.Is(err, ErrAlreadyMember) {
 		t.Fatalf("AcceptInvite error = %v, want ErrAlreadyMember", err)
 	}
@@ -468,7 +487,7 @@ func TestService_AcceptInvite_RejectsIfAlreadyMember(t *testing.T) {
 func TestService_RemovePlatformAdmin_ProtectsLastAdmin(t *testing.T) {
 	repo := newFakeRepository()
 	repo.platformAdmins["admin-1"] = true
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	err := svc.RemovePlatformAdmin(context.Background(), "admin-1", "admin-1")
 	if !errors.Is(err, ErrCannotRemoveLastPlatformAdmin) {
@@ -479,7 +498,7 @@ func TestService_RemovePlatformAdmin_ProtectsLastAdmin(t *testing.T) {
 func TestService_RemovePlatformAdmin_RequiresCallerToBeAdmin(t *testing.T) {
 	repo := newFakeRepository()
 	repo.platformAdmins["admin-1"] = true
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	err := svc.RemovePlatformAdmin(context.Background(), "not-an-admin", "admin-1")
 	if !errors.Is(err, ErrNotPlatformAdmin) {
@@ -491,7 +510,7 @@ func TestService_RemovePlatformAdmin_AllowsRemovalWhenMoreThanOne(t *testing.T) 
 	repo := newFakeRepository()
 	repo.platformAdmins["admin-1"] = true
 	repo.platformAdmins["admin-2"] = true
-	svc := NewService(repo, fakePermissionChecker{})
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	if err := svc.RemovePlatformAdmin(context.Background(), "admin-1", "admin-2"); err != nil {
 		t.Fatalf("RemovePlatformAdmin: %v", err)

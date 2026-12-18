@@ -33,6 +33,13 @@ type SubscriptionSeeder interface {
 	SeedFreeSubscription(ctx context.Context, organizationID string) error
 }
 
+// EmailSender sends a brand-new user's welcome email (ADR-0012), on a
+// best-effort basis — Login never fails because this does; see its own
+// call site. Implemented directly by internal/platform/email.Client.
+type EmailSender interface {
+	Send(ctx context.Context, to, subject, htmlBody, textBody string) error
+}
+
 // UsageTracker records the new owner's own membership against the
 // freshly provisioned organization's billing usage counters (ADR-0010) —
 // tracking only, for now: a failure here never fails the login it's

@@ -22,12 +22,13 @@ type Service struct {
 	organizations OrganizationProvisioner
 	subscriptions SubscriptionSeeder
 	usage         UsageTracker
+	email         EmailSender
 }
 
-func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder, usage UsageTracker) *Service {
+func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder, usage UsageTracker, email EmailSender) *Service {
 	return &Service{
 		repo: repo, firebase: firebase, tokens: tokens,
-		organizations: organizations, subscriptions: subscriptions, usage: usage,
+		organizations: organizations, subscriptions: subscriptions, usage: usage, email: email,
 	}
 }
 
@@ -67,6 +68,11 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		// Tracking only — see UsageTracker; a failure here must never
 		// fail the login that successfully created the account and org.
 		_ = s.usage.IncrementUsage(ctx, organizationID, "user", 1)
+
+		// Best-effort, same reasoning as the usage tracking above: a
+		// failed/unconfigured send must never fail the login that just
+		// created the account.
+		_ = s.email.Send(ctx, identity.Email, welcomeEmailSubject, welcomeEmailHTML(displayName), welcomeEmailText(displayName))
 	}
 
 	refreshToken, refreshHash, err := newRefreshToken()

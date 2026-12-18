@@ -23,6 +23,21 @@ type OwnerLookup interface {
 	FindOwnerUserID(ctx context.Context, organizationID string) (string, error)
 }
 
+// UserEmailLookup resolves a user id to its email, for a purchase
+// receipt email (ADR-0012) — the webhook handler only ever has a user
+// id (metadata's "user_id", or OwnerLookup's result for a recurring
+// charge with no acting user), never an email directly. Implemented by
+// organizations.Service.
+type UserEmailLookup interface {
+	FindUserEmail(ctx context.Context, userID string) (string, error)
+}
+
+// EmailSender sends a purchase receipt email (ADR-0012). Implemented
+// directly by internal/platform/email.Client.
+type EmailSender interface {
+	Send(ctx context.Context, to, subject, htmlBody, textBody string) error
+}
+
 // WebhookVerifier checks a Stripe webhook request's signature and, once
 // verified, hands back the event's id, type, and raw object JSON — the
 // service decodes that JSON itself into the tiny shape it needs per

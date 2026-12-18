@@ -22,10 +22,12 @@ const inviteTTL = 7 * 24 * time.Hour
 type Service struct {
 	repo        Repository
 	permissions PermissionChecker
+	email       EmailSender
+	webBaseURL  string
 }
 
-func NewService(repo Repository, permissions PermissionChecker) *Service {
-	return &Service{repo: repo, permissions: permissions}
+func NewService(repo Repository, permissions PermissionChecker, email EmailSender, webBaseURL string) *Service {
+	return &Service{repo: repo, permissions: permissions, email: email, webBaseURL: webBaseURL}
 }
 
 // CreateOrganization creates a new organization and makes its creator the
@@ -85,6 +87,18 @@ func (s *Service) IsOrgMember(ctx context.Context, userID, organizationID string
 // Repository.FindOwnerUserID.
 func (s *Service) FindOwnerUserID(ctx context.Context, organizationID string) (string, error) {
 	return s.repo.FindOwnerUserID(ctx, organizationID)
+}
+
+// FindUserEmail resolves a user id to its email, with no membership or
+// permission check of its own — same shape as FindOwnerUserID, used by
+// system-driven flows with no acting end-user (billing's Stripe webhook
+// handler, resolving who a purchase-receipt email goes to).
+func (s *Service) FindUserEmail(ctx context.Context, userID string) (string, error) {
+	profile, err := s.repo.FindUserProfile(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	return profile.Email, nil
 }
 
 func (s *Service) UpdateOrganization(ctx context.Context, userID, organizationID, name, taxID string) (Organization, error) {
@@ -192,7 +206,7 @@ func (s *Service) CreateInvite(ctx context.Context, actingUserID, organizationID
 		return Invite{}, fmt.Errorf("generating invite token: %w", err)
 	}
 
-	return s.repo.CreateInvite(ctx, Invite{
+	invite, err := s.repo.CreateInvite(ctx, Invite{
 		OrganizationID: organizationID,
 		Email:          email,
 		RoleID:         roleID,
@@ -201,6 +215,19 @@ func (s *Service) CreateInvite(ctx context.Context, actingUserID, organizationID
 		Token:          token,
 		ExpiresAt:      time.Now().Add(inviteTTL),
 	})
+	if err != nil {
+		return Invite{}, err
+	}
+
+	// Best-effort, same reasoning as sessions.Service's welcome email: a
+	// failed/unconfigured send must never fail the invite that was
+	// already created and is usable by sharing its link manually.
+	if org, orgErr := s.repo.FindOrganizationByID(ctx, organizationID); orgErr == nil {
+		acceptURL := fmt.Sprintf("%s/invite?token=%s", s.webBaseURL, token)
+		_ = s.email.Send(ctx, email, inviteEmailSubject(org.Name), inviteEmailHTML(org.Name, acceptURL), inviteEmailText(org.Name, acceptURL))
+	}
+
+	return invite, nil
 }
 
 func (s *Service) ListPendingInvites(ctx context.Context, actingUserID, organizationID string) ([]Invite, error) {
@@ -223,36 +250,44 @@ func (s *Service) RevokeInvite(ctx context.Context, actingUserID, organizationID
 // already-registered is handled entirely by that earlier login step, not
 // here; this only has to confirm the invite was actually addressed to
 // this account, via its email.
-func (s *Service) AcceptInvite(ctx context.Context, userID, userEmail, token string) error {
+// AcceptInvite returns the organization the invite was for, so the caller
+// (the HTTP handler, for the web console's invite-accept page) can land
+// the user on it directly — AddOrgMembership alone doesn't change
+// current_organization_id (ADR-0037's own field), so without this the
+// web client would have no way to know which organization to switch to.
+func (s *Service) AcceptInvite(ctx context.Context, userID, userEmail, token string) (Organization, error) {
 	invite, err := s.repo.FindInviteByToken(ctx, token)
 	if err != nil {
-		return err
+		return Organization{}, err
 	}
 	if invite.AcceptedAt != nil {
-		return ErrInviteAlreadyAccepted
+		return Organization{}, ErrInviteAlreadyAccepted
 	}
 	if time.Now().After(invite.ExpiresAt) {
-		return ErrInviteExpired
+		return Organization{}, ErrInviteExpired
 	}
 	if !strings.EqualFold(invite.Email, userEmail) {
-		return ErrInviteEmailMismatch
+		return Organization{}, ErrInviteEmailMismatch
 	}
 
 	if _, err := s.repo.FindMembership(ctx, invite.OrganizationID, userID); err == nil {
-		return ErrAlreadyMember
+		return Organization{}, ErrAlreadyMember
 	}
 
 	if err := s.repo.AddOrgMembership(ctx, invite.OrganizationID, userID, invite.RoleID, invite.SenderID); err != nil {
-		return fmt.Errorf("adding org membership: %w", err)
+		return Organization{}, fmt.Errorf("adding org membership: %w", err)
 	}
 
 	for _, scope := range invite.ProjectScopes {
 		if err := s.repo.AddProjectMembership(ctx, scope.ProjectID, invite.OrganizationID, userID, scope.RoleID); err != nil {
-			return fmt.Errorf("adding project membership for project %s: %w", scope.ProjectID, err)
+			return Organization{}, fmt.Errorf("adding project membership for project %s: %w", scope.ProjectID, err)
 		}
 	}
 
-	return s.repo.MarkInviteAccepted(ctx, invite.ID)
+	if err := s.repo.MarkInviteAccepted(ctx, invite.ID); err != nil {
+		return Organization{}, err
+	}
+	return s.repo.FindOrganizationByID(ctx, invite.OrganizationID)
 }
 
 func (s *Service) ListPlatformAdmins(ctx context.Context, actingUserID string) ([]string, error) {

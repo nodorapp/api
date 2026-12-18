@@ -10,6 +10,13 @@ type PermissionChecker interface {
 	CheckOrgPermission(ctx context.Context, userID, organizationID, permissionKey string) (bool, error)
 }
 
+// EmailSender sends an invitation email (ADR-0012) once CreateInvite has
+// made the invite row. Implemented directly by
+// internal/platform/email.Client.
+type EmailSender interface {
+	Send(ctx context.Context, to, subject, htmlBody, textBody string) error
+}
+
 // Repository persists organizations, memberships, user profiles, invites,
 // and platform admins. Implemented by internal/organizations/postgres.
 type Repository interface {

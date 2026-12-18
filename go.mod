@@ -11,6 +11,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/redis/go-redis/v9 v9.24.1
+	github.com/resend/resend-go/v2 v2.28.0
 	github.com/stripe/stripe-go/v81 v81.4.0
 )
 

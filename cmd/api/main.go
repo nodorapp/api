@@ -40,6 +40,7 @@ import (
 	"github.com/nodorapp/api/internal/platform/auth"
 	"github.com/nodorapp/api/internal/platform/config"
 	"github.com/nodorapp/api/internal/platform/db"
+	"github.com/nodorapp/api/internal/platform/email"
 	"github.com/nodorapp/api/internal/platform/httpserver"
 	"github.com/nodorapp/api/internal/platform/redisclient"
 	"github.com/nodorapp/api/internal/platform/storage"
@@ -118,8 +119,16 @@ func main() {
 	firebaseVerifier := auth.NewFirebaseVerifier(cfg.FirebaseProjectID)
 	accessTokens := auth.NewAccessTokenIssuer(cfg.AuthJWTSecret)
 
+	// Transactional email (ADR-0012): logs instead of sending when
+	// RESEND_API_KEY is empty, so local dev needs no real Resend account.
+	// Built before orgsService/billingService/sessionsService, each of
+	// which sends its own email (invite/purchase-receipt/welcome) through
+	// this same Client, satisfying each module's own narrow EmailSender
+	// port directly.
+	emailClient := email.New(cfg.ResendAPIKey, cfg.ResendFromAddress)
+
 	rbacService := rbac.NewService(rbacpg.NewRepository(pool))
-	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService)
+	orgsService := organizations.NewService(orgspg.NewRepository(pool), rbacService, emailClient, cfg.WebBaseURL)
 
 	// Built right after orgsService/rbacService, and before projectsService:
 	// billingService itself depends on orgsService (ADR-0016's one-way
@@ -127,7 +136,7 @@ func main() {
 	// billingService for usage tracking (ADR-0010) — has to be built after
 	// it, not before.
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
-	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, stripeClient, stripeClient, cfg.APIBaseURL)
+	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, orgsService, emailClient, stripeClient, stripeClient, cfg.APIBaseURL)
 
 	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService}, billingService, rbacService)
 
@@ -153,6 +162,7 @@ func main() {
 		orgsService,
 		billingService,
 		billingService,
+		emailClient,
 	)
 
 	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService, billingService)

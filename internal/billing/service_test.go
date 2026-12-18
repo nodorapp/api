@@ -207,6 +207,27 @@ func (f fakeOwnerLookup) FindOwnerUserID(ctx context.Context, organizationID str
 	return owner, nil
 }
 
+// fakeUserEmailLookup resolves every userID to "<userID>@example.com" — a
+// deterministic email that's enough for a purchase-receipt send to have
+// somewhere to go, without a real UserEmailLookup.
+type fakeUserEmailLookup struct{}
+
+func (f fakeUserEmailLookup) FindUserEmail(ctx context.Context, userID string) (string, error) {
+	return userID + "@example.com", nil
+}
+
+// fakeEmailSender records every send instead of delivering anything —
+// enough for tests to assert a purchase receipt was (or wasn't) sent,
+// without a real EmailSender.
+type fakeEmailSender struct {
+	sent []string // recipient addresses
+}
+
+func (f *fakeEmailSender) Send(ctx context.Context, to, subject, htmlBody, textBody string) error {
+	f.sent = append(f.sent, to)
+	return nil
+}
+
 type fakeWebhookPayload struct {
 	EventID   string          `json:"event_id"`
 	EventType string          `json:"event_type"`
@@ -248,7 +269,7 @@ func (f fakeCheckoutCreator) CreateCheckoutSession(ctx context.Context, params C
 
 func newTestService(repo Repository, orgGranted, orgMembers map[string]bool, owners map[string]string, failSignature bool, checkoutURL string) *Service {
 	return NewService(repo, fakeOrgPerms{granted: orgGranted}, fakeOrgMembers{members: orgMembers},
-		fakeOwnerLookup{owners: owners}, fakeWebhookVerifier{failSignature: failSignature},
+		fakeOwnerLookup{owners: owners}, fakeUserEmailLookup{}, &fakeEmailSender{}, fakeWebhookVerifier{failSignature: failSignature},
 		fakeCheckoutCreator{url: checkoutURL}, "https://api.nodora.test")
 }
 

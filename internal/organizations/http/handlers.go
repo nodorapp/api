@@ -383,11 +383,12 @@ func (h *Handlers) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.service.AcceptInvite(r.Context(), userID, profile.Email, req.Token); err != nil {
+	org, err := h.service.AcceptInvite(r.Context(), userID, profile.Email, req.Token)
+	if err != nil {
 		writeOrgError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, toOrgResponse(org))
 }
 
 // --- platform admins ---
