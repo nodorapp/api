@@ -23,12 +23,14 @@ type Service struct {
 	subscriptions SubscriptionSeeder
 	usage         UsageTracker
 	email         EmailSender
+	webBaseURL    string
 }
 
-func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder, usage UsageTracker, email EmailSender) *Service {
+func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder, usage UsageTracker, email EmailSender, webBaseURL string) *Service {
 	return &Service{
 		repo: repo, firebase: firebase, tokens: tokens,
 		organizations: organizations, subscriptions: subscriptions, usage: usage, email: email,
+		webBaseURL: webBaseURL,
 	}
 }
 
@@ -72,7 +74,7 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		// Best-effort, same reasoning as the usage tracking above: a
 		// failed/unconfigured send must never fail the login that just
 		// created the account.
-		_ = s.email.Send(ctx, identity.Email, welcomeEmailSubject, welcomeEmailHTML(displayName), welcomeEmailText(displayName))
+		_ = s.email.Send(ctx, identity.Email, welcomeEmailSubject, welcomeEmailHTML(displayName, s.webBaseURL), welcomeEmailText(displayName, s.webBaseURL))
 	}
 
 	refreshToken, refreshHash, err := newRefreshToken()

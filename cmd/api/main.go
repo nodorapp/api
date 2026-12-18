@@ -136,7 +136,7 @@ func main() {
 	// billingService for usage tracking (ADR-0010) — has to be built after
 	// it, not before.
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
-	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, orgsService, emailClient, stripeClient, stripeClient, cfg.APIBaseURL)
+	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, orgsService, emailClient, stripeClient, stripeClient, cfg.APIBaseURL, cfg.WebBaseURL)
 
 	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService}, billingService, rbacService)
 
@@ -163,6 +163,7 @@ func main() {
 		billingService,
 		billingService,
 		emailClient,
+		cfg.WebBaseURL,
 	)
 
 	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService, billingService)

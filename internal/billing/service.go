@@ -32,13 +32,15 @@ type Service struct {
 	webhookVerifier WebhookVerifier
 	checkoutCreator CheckoutSessionCreator
 	apiBaseURL      string
+	webBaseURL      string
 }
 
-func NewService(repo Repository, orgPerms OrgPermissionChecker, orgMembers OrgMembershipChecker, ownerLookup OwnerLookup, userEmail UserEmailLookup, email EmailSender, webhookVerifier WebhookVerifier, checkoutCreator CheckoutSessionCreator, apiBaseURL string) *Service {
+func NewService(repo Repository, orgPerms OrgPermissionChecker, orgMembers OrgMembershipChecker, ownerLookup OwnerLookup, userEmail UserEmailLookup, email EmailSender, webhookVerifier WebhookVerifier, checkoutCreator CheckoutSessionCreator, apiBaseURL, webBaseURL string) *Service {
 	return &Service{
 		repo: repo, orgPerms: orgPerms, orgMembers: orgMembers, ownerLookup: ownerLookup,
 		userEmail: userEmail, email: email,
-		webhookVerifier: webhookVerifier, checkoutCreator: checkoutCreator, apiBaseURL: apiBaseURL,
+		webhookVerifier: webhookVerifier, checkoutCreator: checkoutCreator,
+		apiBaseURL: apiBaseURL, webBaseURL: webBaseURL,
 	}
 }
 
@@ -313,7 +315,7 @@ func (s *Service) handleCheckoutSessionCompleted(ctx context.Context, data []byt
 		if err != nil {
 			return err
 		}
-		s.sendPurchaseReceiptEmail(ctx, userID, session.AmountTotal)
+		s.sendPurchaseReceiptEmail(ctx, userID, organizationID, session.AmountTotal)
 		return nil
 	}
 
@@ -341,7 +343,7 @@ func (s *Service) handleCheckoutSessionCompleted(ctx context.Context, data []byt
 			return fmt.Errorf("granting storage add-on: %w", err)
 		}
 	}
-	s.sendPurchaseReceiptEmail(ctx, userID, session.AmountTotal)
+	s.sendPurchaseReceiptEmail(ctx, userID, organizationID, session.AmountTotal)
 	return nil
 }
 
@@ -415,7 +417,7 @@ func (s *Service) handleInvoicePaid(ctx context.Context, data []byte) error {
 	if err != nil {
 		return err
 	}
-	s.sendPurchaseReceiptEmail(ctx, ownerID, inv.AmountPaid)
+	s.sendPurchaseReceiptEmail(ctx, ownerID, sub.OrganizationID, inv.AmountPaid)
 	return nil
 }
 
@@ -423,12 +425,13 @@ func (s *Service) handleInvoicePaid(ctx context.Context, data []byte) error {
 // reasoning as sessions.Service's welcome email: a failed/unconfigured
 // send, or a userID this module can't resolve to an email, must never
 // fail the webhook handler that already recorded the purchase itself.
-func (s *Service) sendPurchaseReceiptEmail(ctx context.Context, userID string, amountCents int64) {
+func (s *Service) sendPurchaseReceiptEmail(ctx context.Context, userID, organizationID string, amountCents int64) {
 	to, err := s.userEmail.FindUserEmail(ctx, userID)
 	if err != nil || to == "" {
 		return
 	}
-	_ = s.email.Send(ctx, to, purchaseReceiptEmailSubject(), purchaseReceiptEmailHTML(amountCents), purchaseReceiptEmailText(amountCents))
+	billingURL := s.webBaseURL + "/orgs/" + organizationID + "/billing"
+	_ = s.email.Send(ctx, to, purchaseReceiptEmailSubject(), purchaseReceiptEmailHTML(amountCents, billingURL), purchaseReceiptEmailText(amountCents, billingURL))
 }
 
 func unixPtr(seconds int64) *time.Time {

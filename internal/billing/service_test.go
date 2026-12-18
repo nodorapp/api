@@ -270,7 +270,7 @@ func (f fakeCheckoutCreator) CreateCheckoutSession(ctx context.Context, params C
 func newTestService(repo Repository, orgGranted, orgMembers map[string]bool, owners map[string]string, failSignature bool, checkoutURL string) *Service {
 	return NewService(repo, fakeOrgPerms{granted: orgGranted}, fakeOrgMembers{members: orgMembers},
 		fakeOwnerLookup{owners: owners}, fakeUserEmailLookup{}, &fakeEmailSender{}, fakeWebhookVerifier{failSignature: failSignature},
-		fakeCheckoutCreator{url: checkoutURL}, "https://api.nodora.test")
+		fakeCheckoutCreator{url: checkoutURL}, "https://api.nodora.test", "http://localhost:5173")
 }
 
 // --- tests ---

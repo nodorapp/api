@@ -42,8 +42,12 @@ func (c *Client) Send(ctx context.Context, to, subject, htmlBody, textBody strin
 		slog.InfoContext(ctx, "email_skipped_no_provider", "to", to, "subject", subject)
 		return nil
 	}
+	// A bare address as the From header is one of the things that makes
+	// a legitimate transactional email read as spam/phishing at a
+	// glance — a display name is the minimum signal that someone set
+	// this up deliberately.
 	_, err := c.resend.Emails.SendWithContext(ctx, &resend.SendEmailRequest{
-		From:    c.from,
+		From:    "Nodora <" + c.from + ">",
 		To:      []string{to},
 		Subject: subject,
 		Html:    htmlBody,
