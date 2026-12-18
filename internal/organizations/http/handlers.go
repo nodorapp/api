@@ -284,6 +284,7 @@ type inviteResponse struct {
 	Email      string `json:"email"`
 	RoleID     string `json:"role_id"`
 	Token      string `json:"token"`
+	CreatedAt  string `json:"created_at"`
 	ExpiresAt  string `json:"expires_at"`
 	AcceptedAt string `json:"accepted_at,omitempty"`
 }
@@ -294,6 +295,7 @@ func toInviteResponse(inv organizations.Invite) inviteResponse {
 		Email:     inv.Email,
 		RoleID:    inv.RoleID,
 		Token:     inv.Token,
+		CreatedAt: inv.CreatedAt.Format(time.RFC3339),
 		ExpiresAt: inv.ExpiresAt.Format(time.RFC3339),
 	}
 	if inv.AcceptedAt != nil {
