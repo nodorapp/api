@@ -26,13 +26,6 @@ type OrganizationProvisioner interface {
 	ProvisionDefaultOrganization(ctx context.Context, userID, organizationName string) (organizationID string, err error)
 }
 
-// SubscriptionSeeder gives a newly provisioned organization a starting
-// subscription so entitlement checks never see one with zero subscription
-// rows. Implemented by billing.Service.
-type SubscriptionSeeder interface {
-	SeedFreeSubscription(ctx context.Context, organizationID string) error
-}
-
 // EmailSender sends a brand-new user's welcome email (ADR-0012), on a
 // best-effort basis — Login never fails because this does; see its own
 // call site. Implemented directly by internal/platform/email.Client.

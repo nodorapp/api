@@ -17,6 +17,22 @@ type EmailSender interface {
 	Send(ctx context.Context, to, subject, htmlBody, textBody string) error
 }
 
+// SubscriptionSeeder gives a brand-new organization a starting
+// subscription, so an org is never left in a state where billing and
+// entitlement checks (both keyed by organization_id) find zero
+// subscription rows and fail outright. Implemented by billing.Service.
+//
+// Wired in by cmd/api/main.go calling Service.SetSubscriptionSeeder
+// after construction, not through NewService: billing.NewService
+// already takes this module's own Service as its
+// OrgPermissionChecker/OrgMembershipChecker, so by the time this
+// Service exists, billing.Service doesn't yet — a constructor
+// parameter here would be a genuine cycle, not just a layering
+// preference.
+type SubscriptionSeeder interface {
+	SeedFreeSubscription(ctx context.Context, organizationID string) error
+}
+
 // Repository persists organizations, memberships, user profiles, invites,
 // and platform admins. Implemented by internal/organizations/postgres.
 type Repository interface {

@@ -20,32 +20,49 @@ const inviteTTL = 7 * 24 * time.Hour
 // platform's own admin list. It depends only on Repository and
 // PermissionChecker, never on a concrete adapter.
 type Service struct {
-	repo        Repository
-	permissions PermissionChecker
-	email       EmailSender
-	webBaseURL  string
+	repo          Repository
+	permissions   PermissionChecker
+	email         EmailSender
+	webBaseURL    string
+	subscriptions SubscriptionSeeder
 }
 
 func NewService(repo Repository, permissions PermissionChecker, email EmailSender, webBaseURL string) *Service {
 	return &Service{repo: repo, permissions: permissions, email: email, webBaseURL: webBaseURL}
 }
 
+// SetSubscriptionSeeder wires in billing.Service after both services are
+// constructed — see SubscriptionSeeder's own doc comment for why this
+// can't be a NewService parameter like this module's other
+// dependencies.
+func (s *Service) SetSubscriptionSeeder(seeder SubscriptionSeeder) {
+	s.subscriptions = seeder
+}
+
 // CreateOrganization creates a new organization and makes its creator the
 // owner (the system "owner" role, ADR-0025) — every organization is
-// created with exactly one owner, never zero.
+// created with exactly one owner, never zero. Every organization, first
+// or fifth, also gets a free subscription row right away: billing and
+// entitlement checks are keyed by organization_id and fail outright for
+// one with zero subscription rows, and a user is free to own more than
+// one organization (each independently on its own plan) via this same
+// path, not only the one Login provisions for a brand-new account.
 func (s *Service) CreateOrganization(ctx context.Context, creatorUserID, name, taxID string) (Organization, error) {
-	return s.repo.CreateOrganizationWithOwner(ctx, creatorUserID, name, taxID)
+	org, err := s.repo.CreateOrganizationWithOwner(ctx, creatorUserID, name, taxID)
+	if err != nil {
+		return Organization{}, err
+	}
+	if err := s.subscriptions.SeedFreeSubscription(ctx, org.ID); err != nil {
+		return Organization{}, fmt.Errorf("seeding free subscription: %w", err)
+	}
+	return org, nil
 }
 
 // ProvisionDefaultOrganization creates a brand-new user's very first
 // organization and lands them on it in one step (sessions.Service.Login,
-// on first-ever login) — this module's own CreateOrganization plus
-// SetCurrentOrganization, composed for that one caller. Deliberately
-// stays within this module's own dependencies (repo + permissions):
-// seeding the new organization's subscription is a separate call the
-// caller makes itself (billing.Service.SeedFreeSubscription), since
-// billing already depends on this module and the reverse dependency
-// would be circular.
+// on first-ever login) — this module's own CreateOrganization (which
+// already seeds the subscription, see its own doc comment) plus
+// SetCurrentOrganization, composed for that one caller.
 func (s *Service) ProvisionDefaultOrganization(ctx context.Context, userID, organizationName string) (organizationID string, err error) {
 	org, err := s.CreateOrganization(ctx, userID, organizationName, "")
 	if err != nil {
@@ -147,7 +164,24 @@ func (s *Service) RemoveMember(ctx context.Context, actingUserID, organizationID
 		return ErrCannotRemoveOwner
 	}
 
-	return s.repo.DeleteMembership(ctx, organizationID, targetUserID)
+	if err := s.repo.DeleteMembership(ctx, organizationID, targetUserID); err != nil {
+		return err
+	}
+
+	// Best-effort: the removal itself already succeeded, and this is
+	// just tidy-up. A removed member's own current_organization_id
+	// (ADR-0037) must never keep pointing at an organization they can
+	// no longer see — every org-scoped request the web/mobile client
+	// makes against it next would just fail, with no page telling them
+	// why. Land them back on an organization they still belong to
+	// instead (every user owns at least one from signup, so this is
+	// never actually empty in practice).
+	if profile, err := s.repo.FindUserProfile(ctx, targetUserID); err == nil && profile.CurrentOrganizationID == organizationID {
+		if remaining, err := s.repo.ListOrganizationsByUser(ctx, targetUserID); err == nil && len(remaining) > 0 {
+			_ = s.repo.SetCurrentOrganization(ctx, targetUserID, remaining[0].ID)
+		}
+	}
+	return nil
 }
 
 // FindSystemRoleID resolves a seeded system role's id by scope and name

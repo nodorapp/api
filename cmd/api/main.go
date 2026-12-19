@@ -138,6 +138,12 @@ func main() {
 	stripeClient := stripeclient.New(cfg.StripeSecretKey, cfg.StripeWebhookSecret)
 	billingService := billing.NewService(billingpg.NewRepository(pool), rbacService, orgsService, orgsService, orgsService, emailClient, stripeClient, stripeClient, cfg.APIBaseURL, cfg.WebBaseURL)
 
+	// orgsService.CreateOrganization seeds every new organization's free
+	// subscription (its own doc comment) — wired here, not through
+	// organizations.NewService above, because billingService itself
+	// depends on orgsService and didn't exist yet at that point.
+	orgsService.SetSubscriptionSeeder(billingService)
+
 	projectsService := projects.NewService(projectspg.NewRepository(pool), rbacService, rbacService, rbacService, projectsRoleCatalogAdapter{rbacService}, billingService, rbacService)
 
 	spacesClient := storage.New(cfg.SpacesKey, cfg.SpacesSecret, cfg.SpacesBucket, cfg.SpacesRegion)
@@ -151,16 +157,16 @@ func main() {
 		orgsService, rbacService, rbacService, billingService, projectsService, billingService)
 
 	// Built after orgsService/billingService: a brand-new user's first
-	// login provisions their starting organization, free subscription, and
-	// owner-membership usage tracking (sessions.Service.Login) — the usage
-	// increment has to happen here, not inside organizations.Service
+	// login provisions their starting organization (which now seeds its
+	// own free subscription, see orgsService.SetSubscriptionSeeder above)
+	// and owner-membership usage tracking (sessions.Service.Login) — the
+	// usage increment has to happen here, not inside organizations.Service
 	// itself, for the same circular-dependency reason noted above.
 	sessionsService := sessions.NewService(
 		sessionspg.NewRepository(pool),
 		firebaseVerifierAdapter{firebaseVerifier},
 		accessTokens,
 		orgsService,
-		billingService,
 		billingService,
 		emailClient,
 		cfg.WebBaseURL,

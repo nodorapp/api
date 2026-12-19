@@ -20,16 +20,15 @@ type Service struct {
 	firebase      FirebaseVerifier
 	tokens        AccessTokenIssuer
 	organizations OrganizationProvisioner
-	subscriptions SubscriptionSeeder
 	usage         UsageTracker
 	email         EmailSender
 	webBaseURL    string
 }
 
-func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, subscriptions SubscriptionSeeder, usage UsageTracker, email EmailSender, webBaseURL string) *Service {
+func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, usage UsageTracker, email EmailSender, webBaseURL string) *Service {
 	return &Service{
 		repo: repo, firebase: firebase, tokens: tokens,
-		organizations: organizations, subscriptions: subscriptions, usage: usage, email: email,
+		organizations: organizations, usage: usage, email: email,
 		webBaseURL: webBaseURL,
 	}
 }
@@ -60,12 +59,11 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 	// or "accept invite" UI), so without this a new user would sign up
 	// straight into a permanently disabled Home screen.
 	if wasCreated {
+		// Seeds its own free subscription too now (organizations.Service
+		// .CreateOrganization's own doc comment) — no separate call here.
 		organizationID, err := s.organizations.ProvisionDefaultOrganization(ctx, userID, displayName+"'s organization")
 		if err != nil {
 			return LoginResult{}, fmt.Errorf("provisioning default organization: %w", err)
-		}
-		if err := s.subscriptions.SeedFreeSubscription(ctx, organizationID); err != nil {
-			return LoginResult{}, fmt.Errorf("seeding free subscription: %w", err)
 		}
 		// Tracking only — see UsageTracker; a failure here must never
 		// fail the login that successfully created the account and org.
