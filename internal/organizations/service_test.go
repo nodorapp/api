@@ -308,6 +308,20 @@ func (f *fakeSubscriptionSeeder) SeedFreeSubscription(ctx context.Context, organ
 	return nil
 }
 
+// fakeUsageTracker is a stand-in for billing.Service, wired the same way
+// as fakeSubscriptionSeeder (SetUsageTracker after construction).
+type fakeUsageTracker struct {
+	deltas map[string]int // "organizationID|assetType" -> running total
+}
+
+func (f *fakeUsageTracker) IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error {
+	if f.deltas == nil {
+		f.deltas = map[string]int{}
+	}
+	f.deltas[organizationID+"|"+assetType] += delta
+	return nil
+}
+
 // current_organization_id is session-landing convenience only (ADR-0037),
 // never consulted for authorization — this just checks GetMyProfile and
 // UpdateMyProfile round-trip it like any other profile field, given the
@@ -316,6 +330,7 @@ func TestService_UpdateMyProfile_RoundTripsCurrentOrganizationID(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	org, err := repo.CreateOrganizationWithOwner(context.Background(), "user-1", "Acme", "")
 	if err != nil {
@@ -346,6 +361,7 @@ func TestService_UpdateMyProfile_RejectsOrganizationCallerIsNotMemberOf(t *testi
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	org, err := repo.CreateOrganizationWithOwner(context.Background(), "user-2", "Someone Else's Org", "")
 	if err != nil {
@@ -363,6 +379,8 @@ func TestService_CreateOrganization_CreatorBecomesOwner(t *testing.T) {
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	subs := &fakeSubscriptionSeeder{}
 	svc.SetSubscriptionSeeder(subs)
+	usage := &fakeUsageTracker{}
+	svc.SetUsageTracker(usage)
 
 	org, err := svc.CreateOrganization(context.Background(), "user-1", "Acme", "")
 	if err != nil {
@@ -379,6 +397,9 @@ func TestService_CreateOrganization_CreatorBecomesOwner(t *testing.T) {
 	if len(subs.seededOrganizationIDs) != 1 || subs.seededOrganizationIDs[0] != org.ID {
 		t.Errorf("expected a free subscription seeded for %s, got %v", org.ID, subs.seededOrganizationIDs)
 	}
+	if got := usage.deltas[org.ID+"|user"]; got != 1 {
+		t.Errorf("expected the creator's own membership tracked as %s|user += 1, got %d", org.ID, got)
+	}
 }
 
 // A user creating a second (or fifth) organization must get a working
@@ -391,6 +412,8 @@ func TestService_CreateOrganization_SeedsSubscriptionForEveryOrganization(t *tes
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	subs := &fakeSubscriptionSeeder{}
 	svc.SetSubscriptionSeeder(subs)
+	usage := &fakeUsageTracker{}
+	svc.SetUsageTracker(usage)
 
 	first, err := svc.CreateOrganization(context.Background(), "user-1", "First Org", "")
 	if err != nil {
@@ -405,6 +428,9 @@ func TestService_CreateOrganization_SeedsSubscriptionForEveryOrganization(t *tes
 	if len(subs.seededOrganizationIDs) != 2 || subs.seededOrganizationIDs[0] != want[0] || subs.seededOrganizationIDs[1] != want[1] {
 		t.Errorf("expected a free subscription seeded for each of %v, got %v", want, subs.seededOrganizationIDs)
 	}
+	if usage.deltas[first.ID+"|user"] != 1 || usage.deltas[second.ID+"|user"] != 1 {
+		t.Errorf("expected each organization's own creator tracked independently, got %v", usage.deltas)
+	}
 }
 
 func TestService_CreateOrganization_FailsIfSubscriptionSeedingFails(t *testing.T) {
@@ -412,6 +438,7 @@ func TestService_CreateOrganization_FailsIfSubscriptionSeedingFails(t *testing.T
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	seedErr := errors.New("billing unavailable")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{err: seedErr})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	if _, err := svc.CreateOrganization(context.Background(), "user-1", "Acme", ""); !errors.Is(err, seedErr) {
 		t.Fatalf("CreateOrganization error = %v, want wrapping %v", err, seedErr)
@@ -422,6 +449,7 @@ func TestService_RemoveMember_ProtectsOwner(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"admin-1|org-1|member.remove": true}}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 
@@ -435,6 +463,7 @@ func TestService_RemoveMember_RequiresPermission(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173") // nothing granted
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	repo.AddOrgMembership(context.Background(), org.ID, "member-1", "role-member", "owner-1")
@@ -445,10 +474,37 @@ func TestService_RemoveMember_RequiresPermission(t *testing.T) {
 	}
 }
 
+// A removed member must stop counting against the organization's "user"
+// usage, the same way accepting an invite (TestService_AcceptInvite_
+// Success) and creating the organization both counted them in —
+// otherwise the counter only ever grows and eventually lies about how
+// many seats are actually in use.
+func TestService_RemoveMember_DecrementsUsage(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.remove": true}}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	usage := &fakeUsageTracker{}
+	svc.SetUsageTracker(usage)
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+	if err := repo.AddOrgMembership(context.Background(), org.ID, "member-1", "role-member", "owner-1"); err != nil {
+		t.Fatalf("AddOrgMembership: %v", err)
+	}
+	usage.deltas[org.ID+"|user"] = 2 // owner (tracked by CreateOrganization) + member-1, seeded directly since AddOrgMembership here bypasses AcceptInvite's own tracking
+
+	if err := svc.RemoveMember(context.Background(), "owner-1", org.ID, "member-1"); err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+	if got := usage.deltas[org.ID+"|user"]; got != 1 {
+		t.Errorf("expected %s|user back down to 1 after removal, got %d", org.ID, got)
+	}
+}
+
 func TestService_AcceptInvite_RejectsEmailMismatch(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	invite, err := svc.CreateInvite(context.Background(), "owner-1", org.ID, "invited@example.com", "role-member", nil)
@@ -466,6 +522,7 @@ func TestService_AcceptInvite_RejectsExpired(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	repo.invites["tok-expired"] = Invite{
 		ID: "invite-1", OrganizationID: "org-1", Email: "invited@example.com",
@@ -482,6 +539,7 @@ func TestService_AcceptInvite_RejectsAlreadyAccepted(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	acceptedAt := time.Now().Add(-time.Minute)
 	repo.invites["tok-used"] = Invite{
@@ -499,6 +557,8 @@ func TestService_AcceptInvite_Success(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{granted: map[string]bool{"owner-1|org-1|member.invite": true}}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	usage := &fakeUsageTracker{}
+	svc.SetUsageTracker(usage)
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	invite, err := svc.CreateInvite(context.Background(), "owner-1", org.ID, "invited@example.com",
@@ -526,6 +586,10 @@ func TestService_AcceptInvite_Success(t *testing.T) {
 	if len(repo.projectMemberships) != 1 {
 		t.Errorf("expected 1 project membership from project_scopes, got %d", len(repo.projectMemberships))
 	}
+	// Owner (from CreateOrganization) + the newly accepted member.
+	if got := usage.deltas[org.ID+"|user"]; got != 2 {
+		t.Errorf("expected %s|user tracked as 2 (owner + accepted member), got %d", org.ID, got)
+	}
 
 	_, reAccept := svc.AcceptInvite(context.Background(), "user-3", "invited@example.com", invite.Token)
 	if !errors.Is(reAccept, ErrInviteAlreadyAccepted) {
@@ -537,6 +601,7 @@ func TestService_AcceptInvite_RejectsIfAlreadyMember(t *testing.T) {
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
 	// An invite addressed to the org's own owner, at the owner's real
@@ -558,6 +623,7 @@ func TestService_RemovePlatformAdmin_ProtectsLastAdmin(t *testing.T) {
 	repo.platformAdmins["admin-1"] = true
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	err := svc.RemovePlatformAdmin(context.Background(), "admin-1", "admin-1")
 	if !errors.Is(err, ErrCannotRemoveLastPlatformAdmin) {
@@ -570,6 +636,7 @@ func TestService_RemovePlatformAdmin_RequiresCallerToBeAdmin(t *testing.T) {
 	repo.platformAdmins["admin-1"] = true
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	err := svc.RemovePlatformAdmin(context.Background(), "not-an-admin", "admin-1")
 	if !errors.Is(err, ErrNotPlatformAdmin) {
@@ -583,6 +650,7 @@ func TestService_RemovePlatformAdmin_AllowsRemovalWhenMoreThanOne(t *testing.T) 
 	repo.platformAdmins["admin-2"] = true
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
 
 	if err := svc.RemovePlatformAdmin(context.Background(), "admin-1", "admin-2"); err != nil {
 		t.Fatalf("RemovePlatformAdmin: %v", err)

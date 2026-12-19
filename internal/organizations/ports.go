@@ -33,6 +33,17 @@ type SubscriptionSeeder interface {
 	SeedFreeSubscription(ctx context.Context, organizationID string) error
 }
 
+// UsageTracker records an organization's own membership count against
+// its billing usage counters (ADR-0010) — tracking only: a failure here
+// never fails the membership change it's attached to (no enforcement is
+// wired yet; see billing.Service.CheckEntitlement, still uncalled by any
+// module). Implemented by billing.Service, wired the same way as
+// SubscriptionSeeder (Service.SetUsageTracker after construction, for
+// the same circular-dependency reason — see that port's own comment).
+type UsageTracker interface {
+	IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error
+}
+
 // Repository persists organizations, memberships, user profiles, invites,
 // and platform admins. Implemented by internal/organizations/postgres.
 type Repository interface {

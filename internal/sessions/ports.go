@@ -33,19 +33,6 @@ type EmailSender interface {
 	Send(ctx context.Context, to, subject, htmlBody, textBody string) error
 }
 
-// UsageTracker records the new owner's own membership against the
-// freshly provisioned organization's billing usage counters (ADR-0010) —
-// tracking only, for now: a failure here never fails the login it's
-// attached to (no enforcement is wired yet; see
-// billing.Service.CheckEntitlement, still uncalled by any module). Has to
-// run here, after SeedFreeSubscription: organizations.Service can't make
-// this call itself despite owning the membership insert, since it's
-// already one of billing.Service's own dependencies (ADR-0016) — the
-// reverse dependency would be circular. Implemented by billing.Service.
-type UsageTracker interface {
-	IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error
-}
-
 // Repository persists sessions, device push tokens, and the minimal user
 // record a session is attached to. Implemented by internal/sessions/postgres.
 type Repository interface {

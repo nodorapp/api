@@ -25,6 +25,7 @@ type Service struct {
 	email         EmailSender
 	webBaseURL    string
 	subscriptions SubscriptionSeeder
+	usage         UsageTracker
 }
 
 func NewService(repo Repository, permissions PermissionChecker, email EmailSender, webBaseURL string) *Service {
@@ -39,6 +40,20 @@ func (s *Service) SetSubscriptionSeeder(seeder SubscriptionSeeder) {
 	s.subscriptions = seeder
 }
 
+// SetUsageTracker wires in billing.Service the same way
+// SetSubscriptionSeeder does — see UsageTracker's own doc comment.
+func (s *Service) SetUsageTracker(tracker UsageTracker) {
+	s.usage = tracker
+}
+
+// trackMembershipUsage records delta against organizationID's "user"
+// counter. Tracking only (see UsageTracker) — a failure is swallowed,
+// never propagated, so a billing-side hiccup can never fail the
+// membership change it's attached to.
+func (s *Service) trackMembershipUsage(ctx context.Context, organizationID string, delta int) {
+	_ = s.usage.IncrementUsage(ctx, organizationID, "user", delta)
+}
+
 // CreateOrganization creates a new organization and makes its creator the
 // owner (the system "owner" role, ADR-0025) — every organization is
 // created with exactly one owner, never zero. Every organization, first
@@ -46,7 +61,11 @@ func (s *Service) SetSubscriptionSeeder(seeder SubscriptionSeeder) {
 // entitlement checks are keyed by organization_id and fail outright for
 // one with zero subscription rows, and a user is free to own more than
 // one organization (each independently on its own plan) via this same
-// path, not only the one Login provisions for a brand-new account.
+// path, not only the one Login provisions for a brand-new account. The
+// owner's own membership is counted against the new org's "user" usage
+// too, for the same reason — see trackMembershipUsage, and AcceptInvite
+// / RemoveMember for every other membership change that counts the
+// same way.
 func (s *Service) CreateOrganization(ctx context.Context, creatorUserID, name, taxID string) (Organization, error) {
 	org, err := s.repo.CreateOrganizationWithOwner(ctx, creatorUserID, name, taxID)
 	if err != nil {
@@ -55,6 +74,7 @@ func (s *Service) CreateOrganization(ctx context.Context, creatorUserID, name, t
 	if err := s.subscriptions.SeedFreeSubscription(ctx, org.ID); err != nil {
 		return Organization{}, fmt.Errorf("seeding free subscription: %w", err)
 	}
+	s.trackMembershipUsage(ctx, org.ID, 1)
 	return org, nil
 }
 
@@ -167,6 +187,7 @@ func (s *Service) RemoveMember(ctx context.Context, actingUserID, organizationID
 	if err := s.repo.DeleteMembership(ctx, organizationID, targetUserID); err != nil {
 		return err
 	}
+	s.trackMembershipUsage(ctx, organizationID, -1)
 
 	// Best-effort: the removal itself already succeeded, and this is
 	// just tidy-up. A removed member's own current_organization_id
@@ -311,6 +332,7 @@ func (s *Service) AcceptInvite(ctx context.Context, userID, userEmail, token str
 	if err := s.repo.AddOrgMembership(ctx, invite.OrganizationID, userID, invite.RoleID, invite.SenderID); err != nil {
 		return Organization{}, fmt.Errorf("adding org membership: %w", err)
 	}
+	s.trackMembershipUsage(ctx, invite.OrganizationID, 1)
 
 	for _, scope := range invite.ProjectScopes {
 		if err := s.repo.AddProjectMembership(ctx, scope.ProjectID, invite.OrganizationID, userID, scope.RoleID); err != nil {

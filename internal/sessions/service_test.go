@@ -159,20 +159,6 @@ func (f *fakeOrganizationProvisioner) ProvisionDefaultOrganization(ctx context.C
 	return fmt.Sprintf("org-%d", f.nextSeq), nil
 }
 
-// fakeUsageTracker records which organization/asset-type pairs it was
-// asked to increment, and by how much.
-type fakeUsageTracker struct {
-	deltas map[string]int // "organizationID|assetType" -> running total
-}
-
-func (f *fakeUsageTracker) IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error {
-	if f.deltas == nil {
-		f.deltas = map[string]int{}
-	}
-	f.deltas[organizationID+"|"+assetType] += delta
-	return nil
-}
-
 // fakeEmailSender records every send instead of delivering anything —
 // enough for tests to assert a welcome email was (or wasn't) sent,
 // without a real EmailSender.
@@ -188,17 +174,13 @@ func (f *fakeEmailSender) Send(ctx context.Context, to, subject, htmlBody, textB
 func TestService_Login_ProvisionsDefaultOrganizationOnSignupOnly(t *testing.T) {
 	repo := newFakeRepository()
 	orgs := &fakeOrganizationProvisioner{}
-	usage := &fakeUsageTracker{}
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{}, orgs, usage, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{}, orgs, &fakeEmailSender{}, "http://localhost:5173")
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("first Login (signup): %v", err)
 	}
 	if len(orgs.calls) != 1 {
 		t.Fatalf("expected ProvisionDefaultOrganization called once on signup, got %d calls: %v", len(orgs.calls), orgs.calls)
-	}
-	if got := usage.deltas["org-1|user"]; got != 1 {
-		t.Errorf("expected the new owner's own membership tracked as org-1|user += 1, got %d", got)
 	}
 
 	// Re-login on the same account (second device) must not provision a
@@ -213,7 +195,7 @@ func TestService_Login_ProvisionsDefaultOrganizationOnSignupOnly(t *testing.T) {
 
 func TestService_Login_CreatesUserAndSession(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	result, err := svc.Login(context.Background(), "irrelevant-raw-token", "device-1", "Pixel", "android", "1.2.3.4")
 	if err != nil {
@@ -231,7 +213,7 @@ func TestService_Login_CreatesUserAndSession(t *testing.T) {
 func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 	repo := newFakeRepository()
 	identity := FirebaseIdentity{UID: "fb-1", Email: "a@example.com", Picture: "https://example.com/first.jpg"}
-	svc := NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("Login: %v", err)
@@ -246,7 +228,7 @@ func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 	// changed it) — the stored avatar must follow, not stay stuck at
 	// whatever it was on first login.
 	identity.Picture = "https://example.com/updated.jpg"
-	svc = NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc = NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("second Login: %v", err)
 	}
@@ -258,7 +240,7 @@ func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 
 func TestService_Login_SameDeviceReusesSession(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("first Login: %v", err)
@@ -274,7 +256,7 @@ func TestService_Login_SameDeviceReusesSession(t *testing.T) {
 
 func TestService_Login_NewDeviceAddsSession(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", ""); err != nil {
 		t.Fatalf("Login device-1: %v", err)
@@ -290,7 +272,7 @@ func TestService_Login_NewDeviceAddsSession(t *testing.T) {
 
 func TestService_Login_RejectsInvalidFirebaseToken(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{err: errors.New("bad signature")}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{err: errors.New("bad signature")}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	_, err := svc.Login(context.Background(), "tok", "device-1", "", "", "")
 	if !errors.Is(err, ErrInvalidFirebaseToken) {
@@ -300,7 +282,7 @@ func TestService_Login_RejectsInvalidFirebaseToken(t *testing.T) {
 
 func TestService_Refresh_RotatesTokenAndRejectsOldOne(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	login, err := svc.Login(context.Background(), "tok", "device-1", "", "", "")
 	if err != nil {
@@ -328,7 +310,7 @@ func TestService_Refresh_RotatesTokenAndRejectsOldOne(t *testing.T) {
 
 func TestService_RevokeSession_ForbidsOtherUsers(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-owner"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-owner"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	login, err := svc.Login(context.Background(), "tok", "device-1", "", "", "")
 	if err != nil {
@@ -348,7 +330,7 @@ func TestService_RevokeSession_ForbidsOtherUsers(t *testing.T) {
 
 func TestService_RevokeSession_RevokingOneDeviceKeepsOthers(t *testing.T) {
 	repo := newFakeRepository()
-	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeUsageTracker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc := NewService(repo, fakeFirebaseVerifier{identity: FirebaseIdentity{UID: "fb-1"}}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
 
 	if _, err := svc.Login(context.Background(), "tok", "device-1", "", "", ""); err != nil {
 		t.Fatalf("Login device-1: %v", err)

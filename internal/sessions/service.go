@@ -20,15 +20,14 @@ type Service struct {
 	firebase      FirebaseVerifier
 	tokens        AccessTokenIssuer
 	organizations OrganizationProvisioner
-	usage         UsageTracker
 	email         EmailSender
 	webBaseURL    string
 }
 
-func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, usage UsageTracker, email EmailSender, webBaseURL string) *Service {
+func NewService(repo Repository, firebase FirebaseVerifier, tokens AccessTokenIssuer, organizations OrganizationProvisioner, email EmailSender, webBaseURL string) *Service {
 	return &Service{
 		repo: repo, firebase: firebase, tokens: tokens,
-		organizations: organizations, usage: usage, email: email,
+		organizations: organizations, email: email,
 		webBaseURL: webBaseURL,
 	}
 }
@@ -59,19 +58,16 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 	// or "accept invite" UI), so without this a new user would sign up
 	// straight into a permanently disabled Home screen.
 	if wasCreated {
-		// Seeds its own free subscription too now (organizations.Service
-		// .CreateOrganization's own doc comment) — no separate call here.
-		organizationID, err := s.organizations.ProvisionDefaultOrganization(ctx, userID, displayName+"'s organization")
-		if err != nil {
+		// Seeds its own free subscription and the owner's own "user"
+		// usage counter too now (organizations.Service.CreateOrganization
+		// and trackMembershipUsage's own doc comments) — no separate
+		// calls here for either.
+		if _, err := s.organizations.ProvisionDefaultOrganization(ctx, userID, displayName+"'s organization"); err != nil {
 			return LoginResult{}, fmt.Errorf("provisioning default organization: %w", err)
 		}
-		// Tracking only — see UsageTracker; a failure here must never
-		// fail the login that successfully created the account and org.
-		_ = s.usage.IncrementUsage(ctx, organizationID, "user", 1)
 
-		// Best-effort, same reasoning as the usage tracking above: a
-		// failed/unconfigured send must never fail the login that just
-		// created the account.
+		// Best-effort: a failed/unconfigured send must never fail the
+		// login that just created the account.
 		_ = s.email.Send(ctx, identity.Email, welcomeEmailSubject, welcomeEmailHTML(displayName, s.webBaseURL), welcomeEmailText(displayName, s.webBaseURL))
 	}
 
