@@ -42,6 +42,49 @@ func (s *Service) CheckProjectPermission(ctx context.Context, userID, projectID,
 	return s.repo.UserHasProjectPermission(ctx, userID, projectID, permissionKey)
 }
 
+// ListMyOrgPermissions is CheckOrgPermission widened to every key at
+// once: the self-service signal a client needs to decide what to show
+// (an invite form, a role picker, a delete button) without probing one
+// permission key at a time. A platform admin gets every organization-
+// scope key in the catalog, same as CheckOrgPermission's bypass.
+func (s *Service) ListMyOrgPermissions(ctx context.Context, userID, organizationID string) ([]string, error) {
+	isAdmin, err := s.repo.IsPlatformAdmin(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("checking platform admin status: %w", err)
+	}
+	if isAdmin {
+		return s.allPermissionKeys(ctx, ScopeOrganization)
+	}
+	return s.repo.ListUserOrgPermissionKeys(ctx, userID, organizationID)
+}
+
+// ListMyProjectPermissions is ListMyOrgPermissions's project-scoped
+// counterpart.
+func (s *Service) ListMyProjectPermissions(ctx context.Context, userID, projectID string) ([]string, error) {
+	isAdmin, err := s.repo.IsPlatformAdmin(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("checking platform admin status: %w", err)
+	}
+	if isAdmin {
+		return s.allPermissionKeys(ctx, ScopeProject)
+	}
+	return s.repo.ListUserProjectPermissionKeys(ctx, userID, projectID)
+}
+
+func (s *Service) allPermissionKeys(ctx context.Context, scope Scope) ([]string, error) {
+	permissions, err := s.repo.ListPermissions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing permissions: %w", err)
+	}
+	keys := make([]string, 0, len(permissions))
+	for _, p := range permissions {
+		if p.Scope == scope {
+			keys = append(keys, p.Key)
+		}
+	}
+	return keys, nil
+}
+
 // IsPlatformAdmin reports platform-admin status on its own, for actions
 // with no organization or project to check a permission against — e.g.
 // managing master checklist templates (checklist_templates.organization_id

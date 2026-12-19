@@ -3,6 +3,7 @@ package rbac
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,21 @@ func (f *fakeRepository) UserHasOrgPermission(ctx context.Context, userID, organ
 
 func (f *fakeRepository) UserHasProjectPermission(ctx context.Context, userID, projectID, permissionKey string) (bool, error) {
 	return false, nil
+}
+
+func (f *fakeRepository) ListUserOrgPermissionKeys(ctx context.Context, userID, organizationID string) ([]string, error) {
+	prefix := userID + "|" + organizationID + "|"
+	keys := []string{}
+	for k, granted := range f.orgPermissions {
+		if granted && strings.HasPrefix(k, prefix) {
+			keys = append(keys, strings.TrimPrefix(k, prefix))
+		}
+	}
+	return keys, nil
+}
+
+func (f *fakeRepository) ListUserProjectPermissionKeys(ctx context.Context, userID, projectID string) ([]string, error) {
+	return []string{}, nil
 }
 
 func (f *fakeRepository) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
@@ -135,6 +151,47 @@ func TestService_CheckOrgPermission_NonAdminFollowsRolePermissions(t *testing.T)
 	if denied {
 		t.Error("expected permission not granted")
 	}
+}
+
+func TestService_ListMyOrgPermissions_PlatformAdminGetsEveryOrgScopeKey(t *testing.T) {
+	repo := newFakeRepository()
+	repo.platformAdmins["admin-user"] = true
+	svc := NewService(repo)
+
+	keys, err := svc.ListMyOrgPermissions(context.Background(), "admin-user", "org-1")
+	if err != nil {
+		t.Fatalf("ListMyOrgPermissions: %v", err)
+	}
+	if len(keys) != 2 || !containsAll(keys, "role.manage", "project.create") {
+		t.Errorf("expected every organization-scope key, got %v", keys)
+	}
+}
+
+func TestService_ListMyOrgPermissions_NonAdminGetsExactlyTheirGrantedKeys(t *testing.T) {
+	repo := newFakeRepository()
+	repo.orgPermissions["user-1|org-1|project.create"] = true
+	svc := NewService(repo)
+
+	keys, err := svc.ListMyOrgPermissions(context.Background(), "user-1", "org-1")
+	if err != nil {
+		t.Fatalf("ListMyOrgPermissions: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != "project.create" {
+		t.Errorf("expected exactly [project.create], got %v", keys)
+	}
+}
+
+func containsAll(haystack []string, wanted ...string) bool {
+	set := map[string]bool{}
+	for _, k := range haystack {
+		set[k] = true
+	}
+	for _, w := range wanted {
+		if !set[w] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestService_CreateCustomRole_RejectsUnknownPermissionKey(t *testing.T) {

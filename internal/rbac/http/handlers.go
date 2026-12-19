@@ -25,6 +25,8 @@ func NewHandlers(service *rbac.Service) *Handlers {
 // the handlers themselves check the 'role.manage' permission.
 func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler) {
 	mux.Handle("GET /permissions", requireAuth(http.HandlerFunc(h.listPermissions)))
+	mux.Handle("GET /organizations/{orgId}/permissions/mine", requireAuth(http.HandlerFunc(h.listMyOrgPermissions)))
+	mux.Handle("GET /projects/{projectId}/permissions/mine", requireAuth(http.HandlerFunc(h.listMyProjectPermissions)))
 	mux.Handle("GET /organizations/{orgId}/roles", requireAuth(http.HandlerFunc(h.listRoles)))
 	mux.Handle("GET /organizations/{orgId}/roles/assignable", requireAuth(http.HandlerFunc(h.listAssignableRoles)))
 	mux.Handle("POST /organizations/{orgId}/roles", requireAuth(http.HandlerFunc(h.createRole)))
@@ -68,6 +70,31 @@ func (h *Handlers) listPermissions(w http.ResponseWriter, r *http.Request) {
 		out = append(out, permissionResponse{Key: p.Key, Scope: string(p.Scope), Description: p.Description})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// listMyOrgPermissions and listMyProjectPermissions back a client's own
+// "what can I do here" check — self-information, so unlike every other
+// handler in this module they need no permission check of their own
+// beyond requireAuth: a caller can always ask what they themselves are
+// allowed to do. A non-member gets an empty list, not an error; whether
+// they may even be on the page asking is a different module's job
+// (organizations.Service.GetOrganization / projects.Service.GetProject).
+func (h *Handlers) listMyOrgPermissions(w http.ResponseWriter, r *http.Request) {
+	keys, err := h.service.ListMyOrgPermissions(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("orgId"))
+	if err != nil {
+		http.Error(w, "listing permissions failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"permissions": keys})
+}
+
+func (h *Handlers) listMyProjectPermissions(w http.ResponseWriter, r *http.Request) {
+	keys, err := h.service.ListMyProjectPermissions(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("projectId"))
+	if err != nil {
+		http.Error(w, "listing permissions failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"permissions": keys})
 }
 
 func (h *Handlers) listRoles(w http.ResponseWriter, r *http.Request) {

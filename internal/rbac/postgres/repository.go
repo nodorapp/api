@@ -76,6 +76,69 @@ func (r *Repository) UserHasProjectPermission(ctx context.Context, userID, proje
 	return ok, nil
 }
 
+// ListUserOrgPermissionKeys is UserHasOrgPermission widened to every key
+// at once: an owner's role gets every organization-scope permission key
+// in the catalog, anyone else gets exactly their role's role_permissions
+// rows, and a non-member gets an empty slice (not an error) — the
+// membership itself, not this lookup, is what gates whether a caller may
+// even be on the page asking.
+func (r *Repository) ListUserOrgPermissionKeys(ctx context.Context, userID, organizationID string) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT CASE WHEN ro.is_owner
+			THEN (SELECT coalesce(array_agg(key), ARRAY[]::text[]) FROM permissions WHERE scope = 'organization')
+			ELSE (SELECT coalesce(array_agg(p.key), ARRAY[]::text[]) FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ro.id)
+		END
+		FROM org_memberships om
+		JOIN roles ro ON ro.id = om.role_id
+		WHERE om.user_id = $1::uuid AND om.organization_id = $2::uuid
+	`, userID, organizationID)
+	if err != nil {
+		return nil, fmt.Errorf("listing org permission keys: %w", err)
+	}
+	defer rows.Close()
+
+	keys := []string{}
+	for rows.Next() {
+		if err := rows.Scan(&keys); err != nil {
+			return nil, fmt.Errorf("scanning org permission keys: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing org permission keys: %w", err)
+	}
+	return keys, nil
+}
+
+// ListUserProjectPermissionKeys is ListUserOrgPermissionKeys's
+// project-scoped counterpart, checked against project_memberships
+// instead.
+func (r *Repository) ListUserProjectPermissionKeys(ctx context.Context, userID, projectID string) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT CASE WHEN ro.is_owner
+			THEN (SELECT coalesce(array_agg(key), ARRAY[]::text[]) FROM permissions WHERE scope = 'project')
+			ELSE (SELECT coalesce(array_agg(p.key), ARRAY[]::text[]) FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ro.id)
+		END
+		FROM project_memberships pm
+		JOIN roles ro ON ro.id = pm.role_id
+		WHERE pm.user_id = $1::uuid AND pm.project_id = $2::uuid AND pm.is_active
+	`, userID, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing project permission keys: %w", err)
+	}
+	defer rows.Close()
+
+	keys := []string{}
+	for rows.Next() {
+		if err := rows.Scan(&keys); err != nil {
+			return nil, fmt.Errorf("scanning project permission keys: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing project permission keys: %w", err)
+	}
+	return keys, nil
+}
+
 func (r *Repository) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
 	var ok bool
 	err := r.pool.QueryRow(ctx, `

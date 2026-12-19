@@ -14,6 +14,19 @@ type Repository interface {
 	// counterpart, checked against project_memberships instead.
 	UserHasProjectPermission(ctx context.Context, userID, projectID, permissionKey string) (bool, error)
 
+	// ListUserOrgPermissionKeys returns every permission key userID's
+	// org_memberships role in organizationID actually carries (every
+	// organization-scope key if that role has is_owner set), or an empty
+	// slice if userID isn't a member — the self-service counterpart to
+	// UserHasOrgPermission's single-key check, for a client that needs to
+	// know everything it's allowed to do rather than ask one key at a time.
+	ListUserOrgPermissionKeys(ctx context.Context, userID, organizationID string) ([]string, error)
+
+	// ListUserProjectPermissionKeys is ListUserOrgPermissionKeys's
+	// project-scoped counterpart, checked against project_memberships
+	// instead.
+	ListUserProjectPermissionKeys(ctx context.Context, userID, projectID string) ([]string, error)
+
 	// IsPlatformAdmin reports whether userID has a platform_admins row.
 	// A platform admin bypasses every permission check (superadmin).
 	IsPlatformAdmin(ctx context.Context, userID string) (bool, error)
