@@ -508,6 +508,47 @@ func TestService_HandleWebhook_InvoicePaid_AttributesToOrganizationOwner(t *test
 	}
 }
 
+func TestService_ListEntitlements_RequiresOrgMembership(t *testing.T) {
+	repo := newFakeRepository()
+	repo.plans["plan-1"] = Plan{ID: "plan-1", IsActive: true} // every limit column nil
+	repo.subscriptions["org-1"] = Subscription{ID: "sub-1", OrganizationID: "org-1", PlanID: "plan-1"}
+
+	svc := newTestService(repo, nil, nil, nil, false, "")
+	if _, err := svc.ListEntitlements(context.Background(), "user-1", "org-1"); !errors.Is(err, ErrNotAnOrgMember) {
+		t.Fatalf("expected ErrNotAnOrgMember, got %v", err)
+	}
+}
+
+func TestService_ListEntitlements_ReturnsOneEntryPerAssetType(t *testing.T) {
+	repo := newFakeRepository()
+	limit := 3
+	repo.plans["plan-1"] = Plan{ID: "plan-1", IsActive: true, ProjectsLimit: &limit}
+	repo.subscriptions["org-1"] = Subscription{ID: "sub-1", OrganizationID: "org-1", PlanID: "plan-1"}
+	repo.usageCounters["baseline"] = UsageCounter{ID: "baseline", OrganizationID: "org-1", AssetType: AssetTypeProject, Amount: 3, Used: 2}
+
+	svc := newTestService(repo, nil, map[string]bool{"user-1|org-1": true}, nil, false, "")
+	entitlements, err := svc.ListEntitlements(context.Background(), "user-1", "org-1")
+	if err != nil {
+		t.Fatalf("ListEntitlements: %v", err)
+	}
+	if len(entitlements) != len(assetTypes) {
+		t.Fatalf("len(entitlements) = %d, want %d", len(entitlements), len(assetTypes))
+	}
+
+	var projectEnt *Entitlement
+	for i := range entitlements {
+		if entitlements[i].AssetType == AssetTypeProject {
+			projectEnt = &entitlements[i]
+		}
+	}
+	if projectEnt == nil {
+		t.Fatal("expected a project entitlement in the result")
+	}
+	if projectEnt.Used != 2 || projectEnt.Limit == nil || *projectEnt.Limit != 3 || !projectEnt.Allowed {
+		t.Fatalf("unexpected project entitlement: %+v", projectEnt)
+	}
+}
+
 func TestService_GetSubscription_RequiresOrgMembership(t *testing.T) {
 	repo := newFakeRepository()
 	repo.subscriptions["org-1"] = Subscription{ID: "sub-1", OrganizationID: "org-1", PlanID: "plan-1"}

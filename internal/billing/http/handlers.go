@@ -33,6 +33,7 @@ func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) h
 	mux.HandleFunc("POST /webhooks/stripe", h.stripeWebhook)
 
 	mux.Handle("GET /organizations/{id}/subscription", requireAuth(http.HandlerFunc(h.getSubscription)))
+	mux.Handle("GET /organizations/{id}/usage", requireAuth(http.HandlerFunc(h.listEntitlements)))
 	mux.Handle("POST /organizations/{id}/billing/checkout-link", requireAuth(http.HandlerFunc(h.createCheckoutLink)))
 }
 
@@ -86,6 +87,26 @@ func (h *Handlers) getSubscription(w http.ResponseWriter, r *http.Request) {
 		ID: sub.ID, OrganizationID: sub.OrganizationID, PlanID: sub.PlanID,
 		Status: sub.Status, CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 	})
+}
+
+type entitlementResponse struct {
+	AssetType string `json:"asset_type"`
+	Limit     *int   `json:"limit,omitempty"`
+	Used      int    `json:"used"`
+	Allowed   bool   `json:"allowed"`
+}
+
+func (h *Handlers) listEntitlements(w http.ResponseWriter, r *http.Request) {
+	entitlements, err := h.service.ListEntitlements(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"))
+	if err != nil {
+		writeBillingError(w, err)
+		return
+	}
+	resp := make([]entitlementResponse, 0, len(entitlements))
+	for _, ent := range entitlements {
+		resp = append(resp, entitlementResponse{AssetType: ent.AssetType, Limit: ent.Limit, Used: ent.Used, Allowed: ent.Allowed})
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type checkoutLinkRequest struct {

@@ -142,6 +142,36 @@ func (s *Service) CheckEntitlement(ctx context.Context, organizationID, assetTyp
 	return Entitlement{AssetType: assetType, Limit: &limit, Used: totalUsed, Allowed: totalUsed < limit}, nil
 }
 
+// assetTypes lists every usage_counters.asset_type the entitlements
+// engine tracks (see CheckEntitlement's own comment on why these four
+// mirror the plans table's own limit columns) — the fixed set
+// ListEntitlements reports on, in display order.
+var assetTypes = []string{AssetTypeProject, AssetTypeUser, AssetTypeStorageGB, AssetTypePhotoReport}
+
+// ListEntitlements is CheckEntitlement for every tracked asset type at
+// once — what the billing screen needs to show "X of Y used" for
+// projects, users, storage and photos together, behind the same
+// membership gate GetSubscription already uses.
+func (s *Service) ListEntitlements(ctx context.Context, userID, organizationID string) ([]Entitlement, error) {
+	isMember, err := s.orgMembers.IsOrgMember(ctx, userID, organizationID)
+	if err != nil {
+		return nil, fmt.Errorf("checking org membership: %w", err)
+	}
+	if !isMember {
+		return nil, ErrNotAnOrgMember
+	}
+
+	entitlements := make([]Entitlement, 0, len(assetTypes))
+	for _, assetType := range assetTypes {
+		ent, err := s.CheckEntitlement(ctx, organizationID, assetType)
+		if err != nil {
+			return nil, fmt.Errorf("checking %s entitlement: %w", assetType, err)
+		}
+		entitlements = append(entitlements, ent)
+	}
+	return entitlements, nil
+}
+
 // IncrementUsage records delta more of assetType consumed, distributing
 // it across the organization's usage_counters rows (oldest grant first,
 // each up to its own Amount) — see Repository.IncrementUsage. Other
