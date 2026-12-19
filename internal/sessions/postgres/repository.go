@@ -34,18 +34,25 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 // why this stays minimal. wasCreated is read off `xmax = 0`, Postgres's
 // usual tell for "this row came from the INSERT branch, not the ON
 // CONFLICT UPDATE one" — there's no separate SELECT-then-INSERT race to
-// get this from otherwise.
-func (r *Repository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, wasCreated bool, err error) {
+// get this from otherwise. The `existing` CTE sees the row as it stood
+// before this statement's own INSERT/UPDATE touched it, which is what
+// lets wasReactivated report the *previous* deleted_at in the same
+// round trip as the upsert that clears it (ADR-0042).
+func (r *Repository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, wasCreated, wasReactivated bool, err error) {
 	err = r.pool.QueryRow(ctx, `
+		WITH existing AS (
+			SELECT deleted_at FROM users WHERE firebase_uid = $1
+		)
 		INSERT INTO users (firebase_uid, email, display_name, avatar_url, last_login_at)
 		VALUES ($1, $2, $3, nullif($4, ''), now())
-		ON CONFLICT (firebase_uid) DO UPDATE SET avatar_url = nullif($4, ''), last_login_at = now()
-		RETURNING id::text, (xmax = 0)
-	`, firebaseUID, email, displayName, avatarURL).Scan(&userID, &wasCreated)
+		ON CONFLICT (firebase_uid) DO UPDATE SET
+			avatar_url = nullif($4, ''), last_login_at = now(), deleted_at = NULL
+		RETURNING id::text, (xmax = 0), (SELECT deleted_at FROM existing) IS NOT NULL
+	`, firebaseUID, email, displayName, avatarURL).Scan(&userID, &wasCreated, &wasReactivated)
 	if err != nil {
-		return "", false, fmt.Errorf("upserting user: %w", err)
+		return "", false, false, fmt.Errorf("upserting user: %w", err)
 	}
-	return userID, wasCreated, nil
+	return userID, wasCreated, wasReactivated, nil
 }
 
 // CreateSession creates a new session for a device, or refreshes it in
@@ -108,6 +115,17 @@ func (r *Repository) RevokeSession(ctx context.Context, sessionID string) error 
 	_, err := r.pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1`, sessionID)
 	if err != nil {
 		return fmt.Errorf("revoking session: %w", err)
+	}
+	return nil
+}
+
+// RevokeAllSessions revokes every one of userID's sessions, active or not
+// — used by account deletion (ADR-0042) to force a logout on every device
+// in one step, rather than one RevokeSession call per session.
+func (r *Repository) RevokeAllSessions(ctx context.Context, userID string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID)
+	if err != nil {
+		return fmt.Errorf("revoking all sessions: %w", err)
 	}
 	return nil
 }

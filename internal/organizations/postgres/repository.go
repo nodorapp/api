@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -253,6 +254,64 @@ func (r *Repository) SetCurrentOrganization(ctx context.Context, userID, organiz
 		return fmt.Errorf("setting current organization: %w", err)
 	}
 	return nil
+}
+
+// SoftDeleteUser sets deleted_at only (ADR-0042) — memberships and
+// solely-owned organizations are untouched here, so a reactivating
+// login restores the account exactly as it was. See the Repository
+// interface doc in internal/organizations/ports.go.
+func (r *Repository) SoftDeleteUser(ctx context.Context, userID string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE users SET deleted_at = now() WHERE id = $1::uuid`, userID)
+	if err != nil {
+		return fmt.Errorf("soft-deleting user: %w", err)
+	}
+	return nil
+}
+
+// AnonymizeUser scrubs this row's PII and frees its firebase_uid/email
+// for reuse by overwriting them with placeholders derived from the
+// user's own (non-identifying) id, rather than clearing them — both
+// columns are NOT NULL (00001_initial_schema.sql), and a placeholder
+// keeps them unique without a sentinel value every anonymized row
+// would collide on.
+func (r *Repository) AnonymizeUser(ctx context.Context, userID string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET
+			firebase_uid = 'deleted-' || id::text,
+			email = 'deleted-' || id::text || '@deleted.nodora.invalid',
+			display_name = 'Deleted user',
+			phone = NULL,
+			avatar_url = NULL,
+			anonymized_at = now()
+		WHERE id = $1::uuid
+	`, userID)
+	if err != nil {
+		return fmt.Errorf("anonymizing user: %w", err)
+	}
+	return nil
+}
+
+// ListUsersDeletedBefore is the purge sweep's worklist: every
+// not-yet-anonymized user whose grace period (ADR-0042) has lapsed as
+// of cutoff.
+func (r *Repository) ListUsersDeletedBefore(ctx context.Context, cutoff time.Time) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id::text FROM users WHERE deleted_at IS NOT NULL AND deleted_at <= $1 AND anonymized_at IS NULL
+	`, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("listing users deleted before cutoff: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning deleted user id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *Repository) FindSystemRoleID(ctx context.Context, scope, name string) (string, error) {

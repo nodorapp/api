@@ -26,7 +26,13 @@ type Service struct {
 	webBaseURL    string
 	subscriptions SubscriptionSeeder
 	usage         UsageTracker
+	sessions      SessionRevoker
 }
+
+// accountDeletionGracePeriod is how long a soft-deleted account can be
+// reactivated by simply logging back in (ADR-0042) — this project's own
+// default, not a figure any statute sets; see the ADR for why 30 days.
+const accountDeletionGracePeriod = 30 * 24 * time.Hour
 
 func NewService(repo Repository, permissions PermissionChecker, email EmailSender, webBaseURL string) *Service {
 	return &Service{repo: repo, permissions: permissions, email: email, webBaseURL: webBaseURL}
@@ -44,6 +50,13 @@ func (s *Service) SetSubscriptionSeeder(seeder SubscriptionSeeder) {
 // SetSubscriptionSeeder does — see UsageTracker's own doc comment.
 func (s *Service) SetUsageTracker(tracker UsageTracker) {
 	s.usage = tracker
+}
+
+// SetSessionRevoker wires in sessions.Service the same way
+// SetSubscriptionSeeder/SetUsageTracker do — see SessionRevoker's own
+// doc comment.
+func (s *Service) SetSessionRevoker(revoker SessionRevoker) {
+	s.sessions = revoker
 }
 
 // trackMembershipUsage records delta against organizationID's "user"
@@ -243,6 +256,104 @@ func (s *Service) UpdateMyProfile(ctx context.Context, userID, displayName, phon
 		}
 	}
 	return s.repo.UpdateUserProfile(ctx, userID, displayName, phone, avatarURL, currentOrganizationID, timezone)
+}
+
+// DeleteMyAccount starts ADR-0042's account-deletion flow: it checks
+// the ownership precondition, then soft-deletes the caller's own user
+// row and revokes every session they have, on every device. It does
+// not touch memberships or organizations — that's deferred to
+// PurgeExpiredDeletedAccounts, specifically so that signing back in
+// within the grace period (sessions.Repository.
+// FindOrCreateUserByFirebaseUID clearing deleted_at) is a complete,
+// clean undo rather than a partial one.
+//
+// No permission check: this acts on the caller's own account only,
+// gated by nothing but being authenticated — there's no scope to check
+// a permission against.
+func (s *Service) DeleteMyAccount(ctx context.Context, userID string) error {
+	orgs, err := s.repo.ListOrganizationsByUser(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("listing organizations: %w", err)
+	}
+
+	var blocking []BlockingOrganization
+	for _, org := range orgs {
+		membership, err := s.repo.FindMembership(ctx, org.ID, userID)
+		if err != nil {
+			return fmt.Errorf("finding membership in %s: %w", org.ID, err)
+		}
+		if !membership.IsOwner {
+			continue
+		}
+		members, err := s.repo.ListMemberships(ctx, org.ID)
+		if err != nil {
+			return fmt.Errorf("listing members of %s: %w", org.ID, err)
+		}
+		if len(members) > 1 {
+			blocking = append(blocking, BlockingOrganization{OrganizationID: org.ID, Name: org.Name})
+		}
+	}
+	if len(blocking) > 0 {
+		return &AccountDeletionBlockedError{Organizations: blocking}
+	}
+
+	if err := s.repo.SoftDeleteUser(ctx, userID); err != nil {
+		return fmt.Errorf("soft-deleting account: %w", err)
+	}
+	if err := s.sessions.RevokeAllSessions(ctx, userID); err != nil {
+		return fmt.Errorf("revoking sessions: %w", err)
+	}
+	return nil
+}
+
+// PurgeExpiredDeletedAccounts is the standalone sweep (cmd/purgeaccounts)
+// that finishes what DeleteMyAccount deferred, for every account whose
+// 30-day grace period (ADR-0042) has lapsed: organizations the user
+// solely owned are soft-deleted, memberships in organizations they
+// didn't own are removed, and the user row itself is anonymized. One
+// user's failure doesn't stop the rest of the sweep; every error is
+// joined and returned together with how many were purged.
+func (s *Service) PurgeExpiredDeletedAccounts(ctx context.Context) (purged int, err error) {
+	userIDs, err := s.repo.ListUsersDeletedBefore(ctx, time.Now().Add(-accountDeletionGracePeriod))
+	if err != nil {
+		return 0, fmt.Errorf("listing expired deleted accounts: %w", err)
+	}
+
+	var errs []error
+	for _, userID := range userIDs {
+		if purgeErr := s.purgeOneAccount(ctx, userID); purgeErr != nil {
+			errs = append(errs, fmt.Errorf("purging %s: %w", userID, purgeErr))
+			continue
+		}
+		purged++
+	}
+	return purged, errors.Join(errs...)
+}
+
+func (s *Service) purgeOneAccount(ctx context.Context, userID string) error {
+	orgs, err := s.repo.ListOrganizationsByUser(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("listing organizations: %w", err)
+	}
+	for _, org := range orgs {
+		membership, err := s.repo.FindMembership(ctx, org.ID, userID)
+		if err != nil {
+			return fmt.Errorf("finding membership in %s: %w", org.ID, err)
+		}
+		if membership.IsOwner {
+			if err := s.repo.SoftDeleteOrganization(ctx, org.ID); err != nil {
+				return fmt.Errorf("soft-deleting solely-owned organization %s: %w", org.ID, err)
+			}
+			continue
+		}
+		if err := s.repo.DeleteMembership(ctx, org.ID, userID); err != nil {
+			return fmt.Errorf("removing membership in %s: %w", org.ID, err)
+		}
+	}
+	if err := s.repo.AnonymizeUser(ctx, userID); err != nil {
+		return fmt.Errorf("anonymizing user: %w", err)
+	}
+	return nil
 }
 
 // CreateInvite requires 'member.invite'. The token is a high-entropy

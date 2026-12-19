@@ -171,6 +171,13 @@ func main() {
 		cfg.WebBaseURL,
 	)
 
+	// Account deletion (ADR-0042) needs to force a logout everywhere;
+	// sessionsService didn't exist yet when orgsService was constructed
+	// above, and sessions already depends on organizations
+	// (ProvisionDefaultOrganization), so this follows the same
+	// setter-injection pattern as SetSubscriptionSeeder/SetUsageTracker.
+	orgsService.SetSessionRevoker(sessionsService)
+
 	checklistsService := checklists.NewService(checklistspg.NewRepository(pool), rbacService, rbacService, projectsService, orgsService, projectsService, rbacService, billingService)
 	minutesService := minutes.NewService(minutespg.NewRepository(pool), rbacService, projectsService)
 

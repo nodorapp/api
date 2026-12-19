@@ -42,4 +42,9 @@ type FirebaseIdentity struct {
 type LoginResult struct {
 	AccessToken  string
 	RefreshToken string
+	// AccountReactivated is true when this login cancelled a pending
+	// account deletion still within its grace period (ADR-0042) — never
+	// set by Refresh, only by Login, since reactivation happens at the
+	// Firebase-token-exchange step.
+	AccountReactivated bool
 }

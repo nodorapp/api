@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nodorapp/api/internal/organizations"
@@ -27,6 +28,7 @@ func NewHandlers(service *organizations.Service) *Handlers {
 func (h *Handlers) Register(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler) {
 	mux.Handle("GET /me", requireAuth(http.HandlerFunc(h.getMyProfile)))
 	mux.Handle("PATCH /me", requireAuth(http.HandlerFunc(h.updateMyProfile)))
+	mux.Handle("DELETE /me", requireAuth(http.HandlerFunc(h.deleteMyAccount)))
 
 	mux.Handle("POST /organizations", requireAuth(http.HandlerFunc(h.createOrganization)))
 	mux.Handle("GET /organizations", requireAuth(http.HandlerFunc(h.listMyOrganizations)))
@@ -112,6 +114,53 @@ func (h *Handlers) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toProfileResponse(profile))
+}
+
+// blockingOrganization is the on-the-wire shape of one organization
+// named by a 409 response to DELETE /me (ADR-0042).
+type blockingOrganization struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// accountDeletionBlockedResponse's Message is a human-readable sentence
+// naming every blocking organization, in the same "message" field the
+// rest of this API's JSON error bodies use (e.g. tickets/http) — so a
+// client that only reads AppFailure's generic server message (like
+// apps/console's apiFetch today) still shows something useful.
+// Organizations is the same information structured, for a client that
+// wants to do more than show one string (e.g. link to each one).
+type accountDeletionBlockedResponse struct {
+	Message       string                 `json:"message"`
+	Organizations []blockingOrganization `json:"organizations"`
+}
+
+// deleteMyAccount starts ADR-0042's account-deletion flow: immediate
+// soft-delete plus a logout everywhere, with a 30-day grace period
+// during which signing back in cancels it. See organizations.Service.
+// DeleteMyAccount's own doc comment for the full flow, including why
+// memberships and organizations aren't touched until later.
+func (h *Handlers) deleteMyAccount(w http.ResponseWriter, r *http.Request) {
+	err := h.service.DeleteMyAccount(r.Context(), auth.UserIDFromContext(r.Context()))
+	if err != nil {
+		var blocked *organizations.AccountDeletionBlockedError
+		if errors.As(err, &blocked) {
+			orgs := make([]blockingOrganization, len(blocked.Organizations))
+			names := make([]string, len(blocked.Organizations))
+			for i, org := range blocked.Organizations {
+				orgs[i] = blockingOrganization{ID: org.OrganizationID, Name: org.Name}
+				names[i] = org.Name
+			}
+			writeJSON(w, http.StatusConflict, accountDeletionBlockedResponse{
+				Message:       "You're the owner of " + strings.Join(names, ", ") + ", which still has other members. Transfer ownership, remove its members, or delete it first.",
+				Organizations: orgs,
+			})
+			return
+		}
+		writeOrgError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- organizations ---

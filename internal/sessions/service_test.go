@@ -13,6 +13,7 @@ import (
 type fakeRepository struct {
 	usersByFirebaseUID map[string]string // firebase uid -> user id
 	usersAvatarURL     map[string]string // user id -> avatar url
+	deletedUsers       map[string]bool   // user id -> deleted_at is set
 	nextUserID         int
 
 	sessions   map[string]Session // session id -> session
@@ -24,6 +25,7 @@ func newFakeRepository() *fakeRepository {
 	return &fakeRepository{
 		usersByFirebaseUID: map[string]string{},
 		usersAvatarURL:     map[string]string{},
+		deletedUsers:       map[string]bool{},
 		sessions:           map[string]Session{},
 		pushTokens:         map[string]string{},
 	}
@@ -34,15 +36,27 @@ func (f *fakeRepository) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, f.nextSeq)
 }
 
-func (f *fakeRepository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, bool, error) {
+func (f *fakeRepository) FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (string, bool, bool, error) {
 	if id, ok := f.usersByFirebaseUID[firebaseUID]; ok {
 		f.usersAvatarURL[id] = avatarURL
-		return id, false, nil
+		wasReactivated := f.deletedUsers[id]
+		f.deletedUsers[id] = false
+		return id, false, wasReactivated, nil
 	}
 	id := f.nextID("user")
 	f.usersByFirebaseUID[firebaseUID] = id
 	f.usersAvatarURL[id] = avatarURL
-	return id, true, nil
+	return id, true, false, nil
+}
+
+func (f *fakeRepository) RevokeAllSessions(ctx context.Context, userID string) error {
+	for id, session := range f.sessions {
+		if session.UserID == userID {
+			session.RevokedAt = &time.Time{}
+			f.sessions[id] = session
+		}
+	}
+	return nil
 }
 
 func (f *fakeRepository) CreateSession(ctx context.Context, s NewSession) (Session, error) {
@@ -235,6 +249,38 @@ func TestService_Login_PersistsAvatarURLOnSignupAndRelogin(t *testing.T) {
 
 	if got := repo.usersAvatarURL[userID]; got != "https://example.com/updated.jpg" {
 		t.Fatalf("avatar url after re-login = %q, want the updated picture claim", got)
+	}
+}
+
+// TestService_Login_ReactivatesAccountWithinGracePeriod exercises
+// ADR-0042's "signing back in cancels a pending deletion" behavior:
+// logging in again for a user whose deleted_at is set clears it and
+// reports AccountReactivated, with no separate undelete step.
+func TestService_Login_ReactivatesAccountWithinGracePeriod(t *testing.T) {
+	repo := newFakeRepository()
+	identity := FirebaseIdentity{UID: "fb-1", Email: "a@example.com"}
+	svc := NewService(repo, fakeFirebaseVerifier{identity: identity}, fakeAccessTokenIssuer{}, &fakeOrganizationProvisioner{}, &fakeEmailSender{}, "http://localhost:5173")
+
+	first, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", "")
+	if err != nil {
+		t.Fatalf("first Login: %v", err)
+	}
+	if first.AccountReactivated {
+		t.Error("brand-new signup should not report AccountReactivated")
+	}
+
+	userID := repo.usersByFirebaseUID["fb-1"]
+	repo.deletedUsers[userID] = true
+
+	second, err := svc.Login(context.Background(), "tok", "device-1", "Pixel", "android", "")
+	if err != nil {
+		t.Fatalf("second Login: %v", err)
+	}
+	if !second.AccountReactivated {
+		t.Error("logging back in on a deleted_at account should report AccountReactivated = true")
+	}
+	if repo.deletedUsers[userID] {
+		t.Error("deleted_at should be cleared after the reactivating login")
 	}
 }
 

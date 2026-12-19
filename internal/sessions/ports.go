@@ -42,12 +42,23 @@ type Repository interface {
 	// organization). Full user profile management (beyond this bootstrap
 	// row) belongs to the organizations module (Phase 3) — this only
 	// creates enough of a user to attach a session to.
-	FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, wasCreated bool, err error)
+	//
+	// wasReactivated reports whether the matched row had deleted_at set
+	// (ADR-0042's account-deletion grace period) — this call always
+	// clears deleted_at unconditionally on a match, so any successful
+	// login within the grace period cancels a pending deletion, with no
+	// separate "undelete" step. It's false whenever wasCreated is true:
+	// there's nothing to reactivate for a brand-new row.
+	FindOrCreateUserByFirebaseUID(ctx context.Context, firebaseUID, email, displayName, avatarURL string) (userID string, wasCreated, wasReactivated bool, err error)
 
 	CreateSession(ctx context.Context, s NewSession) (Session, error)
 	FindActiveSessionByRefreshHash(ctx context.Context, refreshHash string) (Session, error)
 	RotateSession(ctx context.Context, sessionID, newRefreshHash string) error
 	RevokeSession(ctx context.Context, sessionID string) error
+
+	// RevokeAllSessions revokes every session userID has, on every
+	// device — account deletion's one-step logout-everywhere (ADR-0042).
+	RevokeAllSessions(ctx context.Context, userID string) error
 	FindSessionByID(ctx context.Context, sessionID string) (Session, error)
 	ListActiveSessionsByUser(ctx context.Context, userID string) ([]Session, error)
 

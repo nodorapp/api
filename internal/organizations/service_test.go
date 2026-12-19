@@ -16,20 +16,58 @@ type fakeRepository struct {
 	profiles           map[string]UserProfile
 	invites            map[string]Invite // by token
 	platformAdmins     map[string]bool
-	systemRoleIDs      map[string]string // "scope|name" -> role id
-	projectMemberships []string          // "projectID|orgID|userID|roleID" log, for assertions
+	systemRoleIDs      map[string]string    // "scope|name" -> role id
+	projectMemberships []string             // "projectID|orgID|userID|roleID" log, for assertions
+	deletedUsers       map[string]time.Time // userID -> deleted_at
+	anonymizedUsers    map[string]bool
 	nextSeq            int
 }
 
 func newFakeRepository() *fakeRepository {
 	return &fakeRepository{
-		orgs:           map[string]Organization{},
-		memberships:    map[string]Membership{},
-		profiles:       map[string]UserProfile{},
-		invites:        map[string]Invite{},
-		platformAdmins: map[string]bool{},
-		systemRoleIDs:  map[string]string{"organization|owner": "role-owner", "organization|member": "role-member"},
+		orgs:            map[string]Organization{},
+		memberships:     map[string]Membership{},
+		profiles:        map[string]UserProfile{},
+		invites:         map[string]Invite{},
+		platformAdmins:  map[string]bool{},
+		systemRoleIDs:   map[string]string{"organization|owner": "role-owner", "organization|member": "role-member"},
+		deletedUsers:    map[string]time.Time{},
+		anonymizedUsers: map[string]bool{},
 	}
+}
+
+func (f *fakeRepository) SoftDeleteUser(ctx context.Context, userID string) error {
+	f.deletedUsers[userID] = time.Now()
+	return nil
+}
+
+func (f *fakeRepository) AnonymizeUser(ctx context.Context, userID string) error {
+	f.anonymizedUsers[userID] = true
+	return nil
+}
+
+func (f *fakeRepository) ListUsersDeletedBefore(ctx context.Context, cutoff time.Time) ([]string, error) {
+	var ids []string
+	for userID, deletedAt := range f.deletedUsers {
+		if f.anonymizedUsers[userID] {
+			continue
+		}
+		if !deletedAt.After(cutoff) {
+			ids = append(ids, userID)
+		}
+	}
+	return ids, nil
+}
+
+// fakeSessionRevoker is a stand-in for sessions.Service, wired the same
+// way as fakeSubscriptionSeeder (SetSessionRevoker after construction).
+type fakeSessionRevoker struct {
+	revokedUserIDs []string
+}
+
+func (f *fakeSessionRevoker) RevokeAllSessions(ctx context.Context, userID string) error {
+	f.revokedUserIDs = append(f.revokedUserIDs, userID)
+	return nil
 }
 
 func (f *fakeRepository) nextID(prefix string) string {
@@ -497,6 +535,159 @@ func TestService_RemoveMember_DecrementsUsage(t *testing.T) {
 	}
 	if got := usage.deltas[org.ID+"|user"]; got != 1 {
 		t.Errorf("expected %s|user back down to 1 after removal, got %d", org.ID, got)
+	}
+}
+
+// TestService_DeleteMyAccount_BlocksOwnerOfMultiMemberOrganization
+// exercises ADR-0042's precondition: deleting the account of the sole
+// owner of an organization with other members is rejected, naming that
+// organization, rather than silently orphaning it.
+func TestService_DeleteMyAccount_BlocksOwnerOfMultiMemberOrganization(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	svc.SetSessionRevoker(&fakeSessionRevoker{})
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+	if err := repo.AddOrgMembership(context.Background(), org.ID, "member-1", "role-member", "owner-1"); err != nil {
+		t.Fatalf("AddOrgMembership: %v", err)
+	}
+
+	err := svc.DeleteMyAccount(context.Background(), "owner-1")
+	var blocked *AccountDeletionBlockedError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("DeleteMyAccount error = %v, want *AccountDeletionBlockedError", err)
+	}
+	if len(blocked.Organizations) != 1 || blocked.Organizations[0].OrganizationID != org.ID {
+		t.Errorf("blocked organizations = %+v, want just %s", blocked.Organizations, org.ID)
+	}
+	if _, deleted := repo.deletedUsers["owner-1"]; deleted {
+		t.Error("account should not be soft-deleted when the precondition fails")
+	}
+}
+
+// TestService_DeleteMyAccount_AllowsSoleOwnerOfSingleMemberOrganization
+// is the other half of the same precondition: an organization where the
+// deleting user is the only member has no one left to orphan, so it
+// doesn't block.
+func TestService_DeleteMyAccount_AllowsSoleOwnerOfSingleMemberOrganization(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	revoker := &fakeSessionRevoker{}
+	svc.SetSessionRevoker(revoker)
+
+	svc.CreateOrganization(context.Background(), "owner-1", "Acme", "")
+
+	if err := svc.DeleteMyAccount(context.Background(), "owner-1"); err != nil {
+		t.Fatalf("DeleteMyAccount: %v", err)
+	}
+	if _, deleted := repo.deletedUsers["owner-1"]; !deleted {
+		t.Error("account should be soft-deleted")
+	}
+	if len(revoker.revokedUserIDs) != 1 || revoker.revokedUserIDs[0] != "owner-1" {
+		t.Errorf("revokedUserIDs = %v, want [\"owner-1\"]", revoker.revokedUserIDs)
+	}
+}
+
+// TestService_DeleteMyAccount_LeavesMembershipsAndOrganizationsUntouched
+// is the recovery guarantee the grace period depends on: the immediate
+// deletion request must not remove any membership or organization yet,
+// so a reactivating login restores everything exactly as it was.
+func TestService_DeleteMyAccount_LeavesMembershipsAndOrganizationsUntouched(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	svc.SetSessionRevoker(&fakeSessionRevoker{})
+
+	org, _ := svc.CreateOrganization(context.Background(), "owner-1", "Member co-owned org", "")
+	repo.AddOrgMembership(context.Background(), org.ID, "owner-1", "role-member", "owner-1") // no-op, already a member via CreateOrganization
+	// owner-1 also belongs, as a plain member, to someone else's org.
+	otherOrg, _ := svc.CreateOrganization(context.Background(), "other-owner", "Other Co", "")
+	repo.AddOrgMembership(context.Background(), otherOrg.ID, "owner-1", "role-member", "other-owner")
+
+	if err := svc.DeleteMyAccount(context.Background(), "owner-1"); err != nil {
+		t.Fatalf("DeleteMyAccount: %v", err)
+	}
+
+	if _, err := repo.FindMembership(context.Background(), org.ID, "owner-1"); err != nil {
+		t.Errorf("owner-1's own-org membership should survive the deletion request: %v", err)
+	}
+	if _, err := repo.FindMembership(context.Background(), otherOrg.ID, "owner-1"); err != nil {
+		t.Errorf("owner-1's other-org membership should survive the deletion request: %v", err)
+	}
+	if _, err := repo.FindOrganizationByID(context.Background(), org.ID); err != nil {
+		t.Errorf("owner-1's solely-owned organization should survive the deletion request: %v", err)
+	}
+}
+
+// TestService_PurgeExpiredDeletedAccounts_CleansUpAfterGracePeriod
+// exercises the sweep DeleteMyAccount defers to: once the grace period
+// has lapsed, a solely-owned organization is soft-deleted, a
+// plain-member organization membership is removed, and the user row
+// itself is anonymized.
+func TestService_PurgeExpiredDeletedAccounts_CleansUpAfterGracePeriod(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	svc.SetSessionRevoker(&fakeSessionRevoker{})
+
+	soleOrg, _ := svc.CreateOrganization(context.Background(), "owner-1", "Solo Co", "")
+	otherOrg, _ := svc.CreateOrganization(context.Background(), "other-owner", "Other Co", "")
+	repo.AddOrgMembership(context.Background(), otherOrg.ID, "owner-1", "role-member", "other-owner")
+
+	if err := svc.DeleteMyAccount(context.Background(), "owner-1"); err != nil {
+		t.Fatalf("DeleteMyAccount: %v", err)
+	}
+	// Simulate the grace period having already lapsed.
+	repo.deletedUsers["owner-1"] = time.Now().Add(-31 * 24 * time.Hour)
+
+	purged, err := svc.PurgeExpiredDeletedAccounts(context.Background())
+	if err != nil {
+		t.Fatalf("PurgeExpiredDeletedAccounts: %v", err)
+	}
+	if purged != 1 {
+		t.Fatalf("purged = %d, want 1", purged)
+	}
+	if _, err := repo.FindOrganizationByID(context.Background(), soleOrg.ID); !errors.Is(err, ErrOrganizationNotFound) {
+		t.Errorf("solely-owned organization should be soft-deleted by the purge, FindOrganizationByID error = %v", err)
+	}
+	if _, err := repo.FindMembership(context.Background(), otherOrg.ID, "owner-1"); !errors.Is(err, ErrNotAMember) {
+		t.Errorf("membership in the other organization should be removed by the purge, FindMembership error = %v", err)
+	}
+	if !repo.anonymizedUsers["owner-1"] {
+		t.Error("user row should be anonymized by the purge")
+	}
+}
+
+// TestService_PurgeExpiredDeletedAccounts_SkipsAccountsStillWithinGracePeriod
+// makes sure the sweep only acts on accounts whose grace period has
+// actually lapsed — a just-deleted account must stay fully recoverable.
+func TestService_PurgeExpiredDeletedAccounts_SkipsAccountsStillWithinGracePeriod(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	svc.SetSessionRevoker(&fakeSessionRevoker{})
+
+	svc.CreateOrganization(context.Background(), "owner-1", "Solo Co", "")
+	if err := svc.DeleteMyAccount(context.Background(), "owner-1"); err != nil {
+		t.Fatalf("DeleteMyAccount: %v", err)
+	}
+
+	purged, err := svc.PurgeExpiredDeletedAccounts(context.Background())
+	if err != nil {
+		t.Fatalf("PurgeExpiredDeletedAccounts: %v", err)
+	}
+	if purged != 0 {
+		t.Errorf("purged = %d, want 0 (still within the grace period)", purged)
+	}
+	if repo.anonymizedUsers["owner-1"] {
+		t.Error("user row should not be anonymized before the grace period lapses")
 	}
 }
 

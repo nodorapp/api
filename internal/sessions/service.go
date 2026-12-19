@@ -48,7 +48,7 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		displayName = identity.Email
 	}
 
-	userID, wasCreated, err := s.repo.FindOrCreateUserByFirebaseUID(ctx, identity.UID, identity.Email, displayName, identity.Picture)
+	userID, wasCreated, wasReactivated, err := s.repo.FindOrCreateUserByFirebaseUID(ctx, identity.UID, identity.Email, displayName, identity.Picture)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("finding or creating user: %w", err)
 	}
@@ -92,7 +92,7 @@ func (s *Service) Login(ctx context.Context, idToken, deviceID, deviceName, plat
 		return LoginResult{}, fmt.Errorf("issuing access token: %w", err)
 	}
 
-	return LoginResult{AccessToken: accessToken, RefreshToken: refreshToken}, nil
+	return LoginResult{AccessToken: accessToken, RefreshToken: refreshToken, AccountReactivated: wasReactivated}, nil
 }
 
 // Refresh rotates a session's refresh token and issues a new access token.
@@ -148,6 +148,14 @@ func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string) e
 	}
 
 	return nil
+}
+
+// RevokeAllSessions implements the SessionRevoker port organizations.
+// Service calls on account deletion (ADR-0042) — no caller/ownership
+// check of its own, since it's never reachable from an HTTP route
+// directly, only from that one trusted internal call site.
+func (s *Service) RevokeAllSessions(ctx context.Context, userID string) error {
+	return s.repo.RevokeAllSessions(ctx, userID)
 }
 
 // UpsertDevicePushToken registers or updates the FCM token for a device.

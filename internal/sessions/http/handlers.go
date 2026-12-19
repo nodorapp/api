@@ -43,6 +43,10 @@ type loginRequest struct {
 type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
+	// AccountReactivated: see LoginResult's own doc comment — always
+	// false from Refresh, since reactivation only happens at Login's
+	// Firebase-token-exchange step.
+	AccountReactivated bool `json:"account_reactivated"`
 }
 
 func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +70,11 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, tokenResponse{AccessToken: result.AccessToken, RefreshToken: result.RefreshToken})
+	writeJSON(w, http.StatusOK, tokenResponse{
+		AccessToken:        result.AccessToken,
+		RefreshToken:       result.RefreshToken,
+		AccountReactivated: result.AccountReactivated,
+	})
 }
 
 type refreshRequest struct {

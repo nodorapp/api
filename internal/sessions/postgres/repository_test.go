@@ -46,7 +46,7 @@ func TestRepository_FindOrCreateUserByFirebaseUID(t *testing.T) {
 	repo := NewRepository(pool)
 	ctx := context.Background()
 
-	id1, wasCreated1, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "https://example.com/first.jpg")
+	id1, wasCreated1, wasReactivated1, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "https://example.com/first.jpg")
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
@@ -56,13 +56,16 @@ func TestRepository_FindOrCreateUserByFirebaseUID(t *testing.T) {
 	if !wasCreated1 {
 		t.Error("first call for a new firebase uid: wasCreated = false, want true")
 	}
+	if wasReactivated1 {
+		t.Error("a brand-new row has nothing to reactivate: wasReactivated = true, want false")
+	}
 	if got := avatarURLFor(ctx, t, pool, id1); got != "https://example.com/first.jpg" {
 		t.Errorf("avatar url after signup = %q, want the picture claim from the first login", got)
 	}
 
 	// Re-login with an updated Google profile picture — the stored avatar
 	// must follow, not stay stuck at whatever it was on first login.
-	id2, wasCreated2, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "https://example.com/updated.jpg")
+	id2, wasCreated2, wasReactivated2, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "https://example.com/updated.jpg")
 	if err != nil {
 		t.Fatalf("second call: %v", err)
 	}
@@ -72,8 +75,51 @@ func TestRepository_FindOrCreateUserByFirebaseUID(t *testing.T) {
 	if wasCreated2 {
 		t.Error("second call for an already-known firebase uid: wasCreated = true, want false")
 	}
+	if wasReactivated2 {
+		t.Error("an ordinary (non-deleted) re-login: wasReactivated = true, want false")
+	}
 	if got := avatarURLFor(ctx, t, pool, id2); got != "https://example.com/updated.jpg" {
 		t.Errorf("avatar url after re-login = %q, want the updated picture claim", got)
+	}
+}
+
+// TestRepository_FindOrCreateUserByFirebaseUID_ReactivatesDeletedAccount
+// exercises ADR-0042's grace-period reactivation at the SQL level: a row
+// with deleted_at set gets it cleared, and wasReactivated reports that it
+// happened, in the same upsert as an ordinary login.
+func TestRepository_FindOrCreateUserByFirebaseUID_ReactivatesDeletedAccount(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+
+	userID, _, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
+	if err != nil {
+		t.Fatalf("creating user: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET deleted_at = now() WHERE id = $1`, userID); err != nil {
+		t.Fatalf("soft-deleting user: %v", err)
+	}
+
+	id, wasCreated, wasReactivated, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
+	if err != nil {
+		t.Fatalf("reactivating login: %v", err)
+	}
+	if id != userID {
+		t.Errorf("reactivating login returned a different user id: %s, want %s", id, userID)
+	}
+	if wasCreated {
+		t.Error("reactivating an existing row: wasCreated = true, want false")
+	}
+	if !wasReactivated {
+		t.Error("logging in on a deleted_at row: wasReactivated = false, want true")
+	}
+
+	var deletedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT deleted_at FROM users WHERE id = $1`, userID).Scan(&deletedAt); err != nil {
+		t.Fatalf("querying deleted_at: %v", err)
+	}
+	if deletedAt != nil {
+		t.Errorf("deleted_at after reactivation = %v, want NULL", deletedAt)
 	}
 }
 
@@ -91,7 +137,7 @@ func TestRepository_SessionLifecycle(t *testing.T) {
 	repo := NewRepository(pool)
 	ctx := context.Background()
 
-	userID, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
+	userID, _, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
 	if err != nil {
 		t.Fatalf("creating user: %v", err)
 	}
@@ -168,11 +214,11 @@ func TestRepository_DevicePushTokenUpsertDoesNotCollideAcrossDevices(t *testing.
 	repo := NewRepository(pool)
 	ctx := context.Background()
 
-	user1, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
+	user1, _, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-1", "a@example.com", "A", "")
 	if err != nil {
 		t.Fatalf("creating user1: %v", err)
 	}
-	user2, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-2", "b@example.com", "B", "")
+	user2, _, _, err := repo.FindOrCreateUserByFirebaseUID(ctx, "fb-2", "b@example.com", "B", "")
 	if err != nil {
 		t.Fatalf("creating user2: %v", err)
 	}

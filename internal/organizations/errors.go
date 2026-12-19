@@ -28,3 +28,24 @@ var (
 	// platform must always retain at least one superadmin.
 	ErrCannotRemoveLastPlatformAdmin = errors.New("cannot remove the last platform admin")
 )
+
+// BlockingOrganization is one organization AccountDeletionBlockedError
+// names: the caller owns it and it still has other members, so deleting
+// the caller's account would leave it ownerless (ADR-0042).
+type BlockingOrganization struct {
+	OrganizationID string
+	Name           string
+}
+
+// AccountDeletionBlockedError is DeleteMyAccount's precondition failure
+// (ADR-0042): the caller owns one or more organizations that still have
+// other members. Transferring ownership, removing those members, or
+// deleting the organization outright all clear it. A struct, not a
+// sentinel, so the caller can be told exactly which organization(s).
+type AccountDeletionBlockedError struct {
+	Organizations []BlockingOrganization
+}
+
+func (e *AccountDeletionBlockedError) Error() string {
+	return "account owns one or more organizations that still have other members"
+}

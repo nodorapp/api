@@ -1,6 +1,9 @@
 package organizations
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // PermissionChecker is the authorization entry point this module calls
 // before any mutating operation. Implemented by rbac.Service; declared
@@ -44,6 +47,16 @@ type UsageTracker interface {
 	IncrementUsage(ctx context.Context, organizationID, assetType string, delta int) error
 }
 
+// SessionRevoker logs a deleted account out everywhere in one step
+// (ADR-0042). Implemented by sessions.Service, wired the same way as
+// SubscriptionSeeder/UsageTracker (Service.SetSessionRevoker after
+// construction): sessions already depends on this module (for
+// ProvisionDefaultOrganization), so a constructor parameter here would
+// be a genuine cycle.
+type SessionRevoker interface {
+	RevokeAllSessions(ctx context.Context, userID string) error
+}
+
 // Repository persists organizations, memberships, user profiles, invites,
 // and platform admins. Implemented by internal/organizations/postgres.
 type Repository interface {
@@ -60,6 +73,26 @@ type Repository interface {
 
 	FindUserProfile(ctx context.Context, userID string) (UserProfile, error)
 	UpdateUserProfile(ctx context.Context, userID, displayName, phone, avatarURL, currentOrganizationID, timezone string) (UserProfile, error)
+
+	// SoftDeleteUser sets deleted_at (ADR-0042's account-deletion grace
+	// period) — nothing else about the row changes; memberships and
+	// solely-owned organizations are left untouched until
+	// AnonymizeUser's own purge step, so a reactivating login (cleared
+	// by sessions.Repository.FindOrCreateUserByFirebaseUID) restores
+	// everything exactly as it was.
+	SoftDeleteUser(ctx context.Context, userID string) error
+
+	// AnonymizeUser is the purge sweep's terminal step once the grace
+	// period has lapsed: it scrubs display_name/phone/avatar_url/email,
+	// clears firebase_uid (freeing the identity for reuse by a new
+	// account), and sets anonymized_at. The row and its id survive, so
+	// billing/usage history that references it keeps working.
+	AnonymizeUser(ctx context.Context, userID string) error
+
+	// ListUsersDeletedBefore returns the ids of every user whose
+	// deleted_at is set and at or before cutoff, and who hasn't been
+	// anonymized yet — the purge sweep's own worklist.
+	ListUsersDeletedBefore(ctx context.Context, cutoff time.Time) ([]string, error)
 
 	// SetCurrentOrganization sets current_organization_id alone — narrower
 	// than UpdateUserProfile's full-profile overwrite, for system-driven
