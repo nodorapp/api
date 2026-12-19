@@ -2,11 +2,18 @@ package organizations
 
 import "time"
 
+// Settings is kept as a raw JSON passthrough, the same way
+// projects.Project keeps Address (ADR-0016: nothing below the HTTP layer
+// needs to know its shape) — see organizations/http/handlers.go's own
+// organizationSettings for the concrete fields currently defined
+// (branding applied to this organization's emails, and defaults a new
+// member lands on before setting their own preference).
 type Organization struct {
 	ID               string
 	Name             string
 	TaxID            string
 	StripeCustomerID string
+	Settings         []byte
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }

@@ -49,7 +49,7 @@ type UsageTracker interface {
 type Repository interface {
 	CreateOrganizationWithOwner(ctx context.Context, ownerUserID, name, taxID string) (Organization, error)
 	FindOrganizationByID(ctx context.Context, organizationID string) (Organization, error)
-	UpdateOrganization(ctx context.Context, organizationID, name, taxID string) (Organization, error)
+	UpdateOrganization(ctx context.Context, organizationID, name, taxID string, settings []byte) (Organization, error)
 	SoftDeleteOrganization(ctx context.Context, organizationID string) error
 	ListOrganizationsByUser(ctx context.Context, userID string) ([]Organization, error)
 

@@ -138,11 +138,11 @@ func (s *Service) FindUserEmail(ctx context.Context, userID string) (string, err
 	return profile.Email, nil
 }
 
-func (s *Service) UpdateOrganization(ctx context.Context, userID, organizationID, name, taxID string) (Organization, error) {
+func (s *Service) UpdateOrganization(ctx context.Context, userID, organizationID, name, taxID string, settings []byte) (Organization, error) {
 	if err := s.requirePermission(ctx, userID, organizationID, "organization.update"); err != nil {
 		return Organization{}, err
 	}
-	return s.repo.UpdateOrganization(ctx, organizationID, name, taxID)
+	return s.repo.UpdateOrganization(ctx, organizationID, name, taxID, settings)
 }
 
 func (s *Service) DeleteOrganization(ctx context.Context, userID, organizationID string) error {

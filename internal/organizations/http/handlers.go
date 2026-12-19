@@ -116,19 +116,61 @@ func (h *Handlers) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 
 // --- organizations ---
 
+// organizationSettings is the on-the-wire shape of an organization's
+// settings column. The domain layer keeps Settings as an opaque []byte
+// (ADR-0016, same as projects.Project's Address) — this struct is what
+// that []byte actually contains, defined here because this is the one
+// place that needs to. Every field is optional: the zero value means
+// "use the product default", not "explicitly set to empty".
+type organizationSettings struct {
+	LogoURL         string `json:"logo_url,omitempty"`
+	AccentColor     string `json:"accent_color,omitempty"`
+	DefaultTimezone string `json:"default_timezone,omitempty"`
+	DefaultLanguage string `json:"default_language,omitempty"`
+}
+
+// decodeSettings returns nil when raw is empty or holds no actual
+// settings (the "{}" an organization starts with, or invalid JSON some
+// other writer left behind) — callers use nil to mean "nothing set".
+func decodeSettings(raw []byte) *organizationSettings {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s organizationSettings
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil
+	}
+	if s == (organizationSettings{}) {
+		return nil
+	}
+	return &s
+}
+
 type organizationResponse struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	TaxID string `json:"tax_id"`
+	ID       string                `json:"id"`
+	Name     string                `json:"name"`
+	TaxID    string                `json:"tax_id"`
+	Settings *organizationSettings `json:"settings,omitempty"`
 }
 
 func toOrgResponse(o organizations.Organization) organizationResponse {
-	return organizationResponse{ID: o.ID, Name: o.Name, TaxID: o.TaxID}
+	return organizationResponse{ID: o.ID, Name: o.Name, TaxID: o.TaxID, Settings: decodeSettings(o.Settings)}
 }
 
 type createOrganizationRequest struct {
 	Name  string `json:"name"`
 	TaxID string `json:"tax_id"`
+}
+
+// updateOrganizationRequest's Settings always replaces the stored object
+// whole — there's no partial-field PATCH semantics for it (same as name/
+// tax_id on this same endpoint), so the client is expected to send back
+// its current settings merged with whatever it changed, not a sparse
+// diff. A missing/omitted field clears to "{}", not "leave untouched".
+type updateOrganizationRequest struct {
+	Name     string               `json:"name"`
+	TaxID    string               `json:"tax_id"`
+	Settings organizationSettings `json:"settings"`
 }
 
 func (h *Handlers) createOrganization(w http.ResponseWriter, r *http.Request) {
@@ -169,13 +211,18 @@ func (h *Handlers) getOrganization(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) updateOrganization(w http.ResponseWriter, r *http.Request) {
-	var req createOrganizationRequest
+	var req updateOrganizationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		http.Error(w, "name is required", http.StatusBadRequest)
 		return
 	}
+	settings, err := json.Marshal(req.Settings)
+	if err != nil {
+		http.Error(w, "invalid settings", http.StatusBadRequest)
+		return
+	}
 
-	org, err := h.service.UpdateOrganization(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"), req.Name, req.TaxID)
+	org, err := h.service.UpdateOrganization(r.Context(), auth.UserIDFromContext(r.Context()), r.PathValue("id"), req.Name, req.TaxID, settings)
 	if err != nil {
 		writeOrgError(w, err)
 		return

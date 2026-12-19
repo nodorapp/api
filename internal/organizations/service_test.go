@@ -55,12 +55,12 @@ func (f *fakeRepository) FindOrganizationByID(ctx context.Context, organizationI
 	return o, nil
 }
 
-func (f *fakeRepository) UpdateOrganization(ctx context.Context, organizationID, name, taxID string) (Organization, error) {
+func (f *fakeRepository) UpdateOrganization(ctx context.Context, organizationID, name, taxID string, settings []byte) (Organization, error) {
 	o, ok := f.orgs[organizationID]
 	if !ok {
 		return Organization{}, ErrOrganizationNotFound
 	}
-	o.Name, o.TaxID = name, taxID
+	o.Name, o.TaxID, o.Settings = name, taxID, settings
 	f.orgs[organizationID] = o
 	return o, nil
 }

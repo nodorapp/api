@@ -35,8 +35,8 @@ func (r *Repository) CreateOrganizationWithOwner(ctx context.Context, ownerUserI
 	err = tx.QueryRow(ctx, `
 		INSERT INTO organizations (name, tax_id)
 		VALUES ($1, nullif($2, ''))
-		RETURNING id::text, name, coalesce(tax_id, ''), coalesce(stripe_customer_id, ''), created_at, updated_at
-	`, name, taxID).Scan(&org.ID, &org.Name, &org.TaxID, &org.StripeCustomerID, &org.CreatedAt, &org.UpdatedAt)
+		RETURNING id::text, name, coalesce(tax_id, ''), coalesce(stripe_customer_id, ''), settings, created_at, updated_at
+	`, name, taxID).Scan(&org.ID, &org.Name, &org.TaxID, &org.StripeCustomerID, &org.Settings, &org.CreatedAt, &org.UpdatedAt)
 	if err != nil {
 		return organizations.Organization{}, fmt.Errorf("creating organization: %w", err)
 	}
@@ -67,9 +67,9 @@ func (r *Repository) CreateOrganizationWithOwner(ctx context.Context, ownerUserI
 func (r *Repository) FindOrganizationByID(ctx context.Context, organizationID string) (organizations.Organization, error) {
 	var org organizations.Organization
 	err := r.pool.QueryRow(ctx, `
-		SELECT id::text, name, coalesce(tax_id, ''), coalesce(stripe_customer_id, ''), created_at, updated_at
+		SELECT id::text, name, coalesce(tax_id, ''), coalesce(stripe_customer_id, ''), settings, created_at, updated_at
 		FROM organizations WHERE id = $1::uuid AND deleted_at IS NULL
-	`, organizationID).Scan(&org.ID, &org.Name, &org.TaxID, &org.StripeCustomerID, &org.CreatedAt, &org.UpdatedAt)
+	`, organizationID).Scan(&org.ID, &org.Name, &org.TaxID, &org.StripeCustomerID, &org.Settings, &org.CreatedAt, &org.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return organizations.Organization{}, organizations.ErrOrganizationNotFound
@@ -79,13 +79,13 @@ func (r *Repository) FindOrganizationByID(ctx context.Context, organizationID st
 	return org, nil
 }
 
-func (r *Repository) UpdateOrganization(ctx context.Context, organizationID, name, taxID string) (organizations.Organization, error) {
+func (r *Repository) UpdateOrganization(ctx context.Context, organizationID, name, taxID string, settings []byte) (organizations.Organization, error) {
 	var org organizations.Organization
 	err := r.pool.QueryRow(ctx, `
-		UPDATE organizations SET name = $2, tax_id = nullif($3, '')
+		UPDATE organizations SET name = $2, tax_id = nullif($3, ''), settings = $4::jsonb
 		WHERE id = $1::uuid AND deleted_at IS NULL
-		RETURNING id::text, name, coalesce(tax_id, ''), coalesce(stripe_customer_id, ''), created_at, updated_at
-	`, organizationID, name, taxID).Scan(&org.ID, &org.Name, &org.TaxID, &org.StripeCustomerID, &org.CreatedAt, &org.UpdatedAt)
+		RETURNING id::text, name, coalesce(tax_id, ''), coalesce(stripe_customer_id, ''), settings, created_at, updated_at
+	`, organizationID, name, taxID, settings).Scan(&org.ID, &org.Name, &org.TaxID, &org.StripeCustomerID, &org.Settings, &org.CreatedAt, &org.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return organizations.Organization{}, organizations.ErrOrganizationNotFound
