@@ -592,6 +592,51 @@ func TestService_DeleteMyAccount_AllowsSoleOwnerOfSingleMemberOrganization(t *te
 	}
 }
 
+// TestService_DeleteMyAccount_BlocksSoleRemainingPlatformAdmin mirrors
+// RemovePlatformAdmin's own invariant: AddPlatformAdmin itself requires
+// being a platform admin already, so letting the last one delete their
+// account would leave the platform with no way to ever add another.
+func TestService_DeleteMyAccount_BlocksSoleRemainingPlatformAdmin(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	svc.SetSessionRevoker(&fakeSessionRevoker{})
+
+	svc.CreateOrganization(context.Background(), "admin-1", "Acme", "")
+	repo.platformAdmins["admin-1"] = true
+
+	err := svc.DeleteMyAccount(context.Background(), "admin-1")
+	if !errors.Is(err, ErrCannotRemoveLastPlatformAdmin) {
+		t.Fatalf("DeleteMyAccount error = %v, want ErrCannotRemoveLastPlatformAdmin", err)
+	}
+	if _, deleted := repo.deletedUsers["admin-1"]; deleted {
+		t.Error("account should not be soft-deleted when the last-admin precondition fails")
+	}
+}
+
+// TestService_DeleteMyAccount_AllowsPlatformAdminWithAnotherAdminLeft is
+// the other half: deleting isn't blocked just for being a platform
+// admin, only for being the last one.
+func TestService_DeleteMyAccount_AllowsPlatformAdminWithAnotherAdminLeft(t *testing.T) {
+	repo := newFakeRepository()
+	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
+	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
+	svc.SetUsageTracker(&fakeUsageTracker{})
+	svc.SetSessionRevoker(&fakeSessionRevoker{})
+
+	svc.CreateOrganization(context.Background(), "admin-1", "Acme", "")
+	repo.platformAdmins["admin-1"] = true
+	repo.platformAdmins["admin-2"] = true
+
+	if err := svc.DeleteMyAccount(context.Background(), "admin-1"); err != nil {
+		t.Fatalf("DeleteMyAccount: %v", err)
+	}
+	if _, deleted := repo.deletedUsers["admin-1"]; !deleted {
+		t.Error("account should be soft-deleted when another platform admin remains")
+	}
+}
+
 // TestService_DeleteMyAccount_LeavesMembershipsAndOrganizationsUntouched
 // is the recovery guarantee the grace period depends on: the immediate
 // deletion request must not remove any membership or organization yet,
@@ -633,12 +678,16 @@ func TestService_PurgeExpiredDeletedAccounts_CleansUpAfterGracePeriod(t *testing
 	repo := newFakeRepository()
 	svc := NewService(repo, fakePermissionChecker{}, &fakeEmailSender{}, "http://localhost:5173")
 	svc.SetSubscriptionSeeder(&fakeSubscriptionSeeder{})
-	svc.SetUsageTracker(&fakeUsageTracker{})
+	usage := &fakeUsageTracker{}
+	svc.SetUsageTracker(usage)
 	svc.SetSessionRevoker(&fakeSessionRevoker{})
 
 	soleOrg, _ := svc.CreateOrganization(context.Background(), "owner-1", "Solo Co", "")
 	otherOrg, _ := svc.CreateOrganization(context.Background(), "other-owner", "Other Co", "")
 	repo.AddOrgMembership(context.Background(), otherOrg.ID, "owner-1", "role-member", "other-owner")
+	usage.deltas[otherOrg.ID+"|user"] = 2 // other-owner (via CreateOrganization) + owner-1, seeded directly since AddOrgMembership here bypasses AcceptInvite's own tracking
+	repo.platformAdmins["owner-1"] = true
+	repo.platformAdmins["another-admin"] = true // otherwise DeleteMyAccount itself would block as the last admin
 
 	if err := svc.DeleteMyAccount(context.Background(), "owner-1"); err != nil {
 		t.Fatalf("DeleteMyAccount: %v", err)
@@ -658,6 +707,12 @@ func TestService_PurgeExpiredDeletedAccounts_CleansUpAfterGracePeriod(t *testing
 	}
 	if _, err := repo.FindMembership(context.Background(), otherOrg.ID, "owner-1"); !errors.Is(err, ErrNotAMember) {
 		t.Errorf("membership in the other organization should be removed by the purge, FindMembership error = %v", err)
+	}
+	if got := usage.deltas[otherOrg.ID+"|user"]; got != 1 {
+		t.Errorf("%s|user usage after purge = %d, want 1 (back down after removing owner-1's membership)", otherOrg.ID, got)
+	}
+	if repo.platformAdmins["owner-1"] {
+		t.Error("platform-admin grant should be dropped by the purge")
 	}
 	if !repo.anonymizedUsers["owner-1"] {
 		t.Error("user row should be anonymized by the purge")

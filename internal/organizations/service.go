@@ -261,9 +261,9 @@ func (s *Service) UpdateMyProfile(ctx context.Context, userID, displayName, phon
 // DeleteMyAccount starts ADR-0042's account-deletion flow: it checks
 // the ownership precondition, then soft-deletes the caller's own user
 // row and revokes every session they have, on every device. It does
-// not touch memberships or organizations — that's deferred to
-// PurgeExpiredDeletedAccounts, specifically so that signing back in
-// within the grace period (sessions.Repository.
+// not touch memberships, organizations, or platform-admin status —
+// that's deferred to PurgeExpiredDeletedAccounts, specifically so that
+// signing back in within the grace period (sessions.Repository.
 // FindOrCreateUserByFirebaseUID clearing deleted_at) is a complete,
 // clean undo rather than a partial one.
 //
@@ -297,6 +297,25 @@ func (s *Service) DeleteMyAccount(ctx context.Context, userID string) error {
 		return &AccountDeletionBlockedError{Organizations: blocking}
 	}
 
+	// Mirrors RemovePlatformAdmin's own invariant: AddPlatformAdmin
+	// itself requires being a platform admin already, so letting the
+	// sole remaining one delete their account would leave the platform
+	// with no way to ever add another — permanently, not just until
+	// someone notices.
+	isPlatformAdmin, err := s.repo.IsPlatformAdmin(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("checking platform admin status: %w", err)
+	}
+	if isPlatformAdmin {
+		count, err := s.repo.CountPlatformAdmins(ctx)
+		if err != nil {
+			return fmt.Errorf("counting platform admins: %w", err)
+		}
+		if count <= 1 {
+			return ErrCannotRemoveLastPlatformAdmin
+		}
+	}
+
 	if err := s.repo.SoftDeleteUser(ctx, userID); err != nil {
 		return fmt.Errorf("soft-deleting account: %w", err)
 	}
@@ -310,9 +329,10 @@ func (s *Service) DeleteMyAccount(ctx context.Context, userID string) error {
 // that finishes what DeleteMyAccount deferred, for every account whose
 // 30-day grace period (ADR-0042) has lapsed: organizations the user
 // solely owned are soft-deleted, memberships in organizations they
-// didn't own are removed, and the user row itself is anonymized. One
-// user's failure doesn't stop the rest of the sweep; every error is
-// joined and returned together with how many were purged.
+// didn't own are removed, any platform-admin grant is dropped, and the
+// user row itself is anonymized. One user's failure doesn't stop the
+// rest of the sweep; every error is joined and returned together with
+// how many were purged.
 func (s *Service) PurgeExpiredDeletedAccounts(ctx context.Context) (purged int, err error) {
 	userIDs, err := s.repo.ListUsersDeletedBefore(ctx, time.Now().Add(-accountDeletionGracePeriod))
 	if err != nil {
@@ -349,7 +369,21 @@ func (s *Service) purgeOneAccount(ctx context.Context, userID string) error {
 		if err := s.repo.DeleteMembership(ctx, org.ID, userID); err != nil {
 			return fmt.Errorf("removing membership in %s: %w", org.ID, err)
 		}
+		// Mirrors RemoveMember's own bookkeeping — otherwise a purged
+		// non-owner membership permanently overcounts that
+		// organization's "user" usage, the same bug RemoveMember's own
+		// tracking call exists to avoid.
+		s.trackMembershipUsage(ctx, org.ID, -1)
 	}
+
+	// Harmless no-op if the user never was a platform admin (plain
+	// DELETE). DeleteMyAccount already refuses to reach this point for
+	// the sole remaining admin, so this only ever drops a grant that
+	// had at least one other admin still standing.
+	if err := s.repo.RemovePlatformAdmin(ctx, userID); err != nil {
+		return fmt.Errorf("removing platform admin grant: %w", err)
+	}
+
 	if err := s.repo.AnonymizeUser(ctx, userID); err != nil {
 		return fmt.Errorf("anonymizing user: %w", err)
 	}
